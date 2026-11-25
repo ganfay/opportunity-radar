@@ -14,7 +14,7 @@ import (
 )
 
 // DefaultChannels: opportunity channels from the spec; confirm with `radar slack channels`.
-var DefaultChannels = []string{"channel-a", "students", "students-dev", "events", "general"}
+var DefaultChannels = []string{"channel-a", "students", "general", "event", "channel-b", "channel-c"}
 
 // Service messages that are never opportunities.
 var skipSubtypes = map[string]bool{

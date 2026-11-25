@@ -7,7 +7,7 @@ North Star: real applications per month, not "how many found".
 
 - [x] Agreed design: Go, SQLite, secrets outside git
 - [x] Notion collector (KSE Student Development Office): `Можливості`, `Jobs for Students` (database), `Студентська практика`
-- [x] Slack collector (session token `xoxc` + cookie `d`, read-only) — tested on a fake server; needs real secrets
+- [x] Slack collector (session token `xoxc` + cookie `d`, read-only) — live: 6 channels, 131 messages in 14 days
 - [ ] AI normalizer → opportunity cards, daily digest, statuses from chat (MCP for Antigravity)
 - [ ] Alerts delivered to Telegram (now: exit code 2 + `runs.alerts`)
 
@@ -58,8 +58,8 @@ The workspace is at its 10/10 app limit, so it uses the browser session: token `
 - **Read-only by construction**: the client has an allowlist (`auth.test`, `conversations.list`,
   `conversations.history`, `users.info`); any other method is refused before the network.
   `conversations.history` does not change read state, so channels never get marked as read.
-- Every run re-reads the last 14 days of the watched channels (default `channel-a`, `students`,
-  `students-dev`, `events`, `general`; override with `RADAR_SLACK_CHANNELS=a,b`). No cursor state;
+- Every run re-reads the last 14 days of the watched channels (default `channel-a`, `students`, `general`, `event`,
+  `channel-b`, `channel-c`; override with `RADAR_SLACK_CHANNELS=a,b`). No cursor state;
   the content hash finds new/edited messages. Slack runs are not snapshots, so nothing is marked gone.
 - Unchanged messages reuse the stored body, so user names are resolved only for new messages.
 - Dead session (`invalid_auth` etc.) → alert "log in again"; missing channel → alert; 0 messages in
