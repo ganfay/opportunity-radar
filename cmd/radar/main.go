@@ -72,8 +72,8 @@ func newSlack(logf func(string, ...any)) (*slack.Collector, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(tok.Value(), "xoxc-") {
-		return nil, fmt.Errorf("SLACK_XOXC must start with xoxc-")
+	if err := checkSlackSecrets(tok.Value(), cookie.Value()); err != nil {
+		return nil, err
 	}
 	channels := slack.DefaultChannels
 	if v := os.Getenv("RADAR_SLACK_CHANNELS"); v != "" {
@@ -88,6 +88,28 @@ func newSlack(logf func(string, ...any)) (*slack.Collector, error) {
 		Now:       time.Now,
 		Log:       logf,
 	}, nil
+}
+
+// checkSlackSecrets catches copy-paste mistakes before Slack says "invalid_auth".
+// Messages describe the problem, never the value.
+func checkSlackSecrets(tok, cookie string) error {
+	for name, v := range map[string]string{"SLACK_XOXC": tok, "SLACK_D_COOKIE": cookie} {
+		if strings.ContainsRune(v, '…') {
+			return fmt.Errorf("%s contains '…': the browser console shortened it; copy it with copy(...) instead", name)
+		}
+		for _, r := range v {
+			if r > 127 || r <= ' ' {
+				return fmt.Errorf("%s contains a non-ASCII or space character: copy it again", name)
+			}
+		}
+	}
+	if !strings.HasPrefix(tok, "xoxc-") || len(strings.Split(tok, "-")) != 5 {
+		return fmt.Errorf("SLACK_XOXC must look like xoxc-<n>-<n>-<n>-<hex>")
+	}
+	if !strings.HasPrefix(cookie, "xoxd-") {
+		return fmt.Errorf("SLACK_D_COOKIE must start with xoxd- (the cookie named exactly \"d\")")
+	}
+	return nil
 }
 
 func printSlackChannels(ctx context.Context, sc *slack.Collector) error {
