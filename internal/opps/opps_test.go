@@ -102,7 +102,7 @@ func TestSaveCreateUpdateAndTop(t *testing.T) {
 	if p.Remaining != 2 {
 		t.Fatalf("saved item must leave pending, remaining %d", p.Remaining)
 	}
-	top, err := svc.Top(ctx, 3)
+	top, err := svc.Top(ctx, 3, 0)
 	if err != nil || len(top) != 1 || top[0].Title != "Go стажування v2" || top[0].Status != "new" || *top[0].DaysLeft != 24 {
 		t.Fatalf("top: %+v %v", top, err)
 	}
@@ -116,7 +116,7 @@ func TestSaveCreateUpdateAndTop(t *testing.T) {
 	if err := svc.SetStatus(ctx, r.OpportunityID, "skipped", "не Go"); err != nil {
 		t.Fatal(err)
 	}
-	if top, _ := svc.Top(ctx, 3); len(top) != 0 {
+	if top, _ := svc.Top(ctx, 3, 0); len(top) != 0 {
 		t.Fatalf("skipped card still in top: %+v", top)
 	}
 }
@@ -132,7 +132,7 @@ func TestAgeRuleCapsFit(t *testing.T) {
 	if r.FitScore != AgeCap || len(r.Notes) != 1 {
 		t.Fatalf("age rule: %+v", r)
 	}
-	top, _ := svc.Top(ctx, 1)
+	top, _ := svc.Top(ctx, 1, 0)
 	if !strings.Contains(strings.Join(top[0].Missing, ";"), "age 18+") {
 		t.Fatalf("missing = %v", top[0].Missing)
 	}
@@ -171,5 +171,38 @@ func TestSkipAndUpcoming(t *testing.T) {
 	}
 	if _, err := svc.AddFeedback(ctx, 999, "note", "x"); err == nil {
 		t.Fatal("feedback for missing card must fail")
+	}
+}
+
+func TestPastDeadlineMinFitShownStats(t *testing.T) {
+	svc, items := setup(t)
+	it := items["Go intern"]
+	_, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Старе", Type: "job", Deadline: "2026-11-20",
+		FitScore: score(50), FitReasons: []string{"x"}})
+	if !strings.Contains(problems(t, err), "skip_item") {
+		t.Fatalf("past deadline must point to skip_item: %v", err)
+	}
+	r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Низький fit", Type: "job", FitScore: score(10), FitReasons: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if top, _ := svc.Top(ctx, 10, 0); len(top) != 1 {
+		t.Fatal("min_fit 0 must show low-fit cards")
+	}
+	if top, _ := svc.Top(ctx, 10, 20); len(top) != 0 {
+		t.Fatal("min_fit 20 must hide fit 10")
+	}
+	if n, err := svc.MarkShown(ctx, []int64{r.OpportunityID, r.OpportunityID, 999}); err != nil || n != 1 {
+		t.Fatalf("mark shown: %d %v", n, err)
+	}
+	svc.SetStatus(ctx, r.OpportunityID, "applied", "")
+	svc.LogToolCall(ctx, "save_opportunity", false, time.Millisecond, "invalid input")
+	st, err := svc.Stats(ctx, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Card created "now" (real clock) but Stats uses the fixed clock; check the parts that do not depend on it.
+	if st.Shown != 1 || st.SaveErrors != 1 || st.Backlog != 2 || len(st.Sources) != 1 {
+		t.Fatalf("stats: %+v", st)
 	}
 }

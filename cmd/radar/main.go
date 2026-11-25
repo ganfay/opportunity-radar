@@ -5,6 +5,7 @@
 //	radar items [-n 20]    show the newest raw items
 //	radar mcp              MCP server (stdio) for the AI normalizer and digest
 //	radar top [-n 10]      best open opportunity cards
+//	radar stats [-days 30] metrics: source health, funnel, AI quality
 //
 // Exit code 2 means "alert": a source returned 0 items or failed.
 package main
@@ -52,7 +53,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
@@ -253,6 +254,13 @@ func run(args []string) error {
 			return err
 		}
 		return printTop(ctx, st, *n)
+	case "stats":
+		sub := flag.NewFlagSet("stats", flag.ContinueOnError)
+		days := sub.Int("days", 30, "period")
+		if err := sub.Parse(fs.Args()[1:]); err != nil {
+			return err
+		}
+		return printStats(ctx, st, *days)
 	case "items":
 		sub := flag.NewFlagSet("items", flag.ContinueOnError)
 		n := sub.Int("n", 20, "how many")

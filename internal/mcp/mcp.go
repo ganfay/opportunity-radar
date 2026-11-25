@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 )
 
 type Handler func(ctx context.Context, args json.RawMessage) (any, error)
@@ -26,6 +27,8 @@ type Server struct {
 	Name, Version string
 	Instructions  string
 	Tools         []Tool
+	// OnCall, if set, sees every tool call (metrics). errText is "" on success.
+	OnCall func(ctx context.Context, tool string, ok bool, d time.Duration, errText string)
 }
 
 // Typed decodes arguments strictly (unknown fields are an error the AI can fix).
@@ -155,9 +158,17 @@ func errResp(id json.RawMessage, code int, msg string) *response {
 
 // call runs a tool. Tool errors go back to the model as isError results, so it can fix its input.
 func (s *Server) call(ctx context.Context, t Tool, args json.RawMessage) (res callResult) {
+	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
 			res = callResult{Content: []content{{"text", fmt.Sprintf("internal error in %s", t.Name)}}, IsError: true}
+		}
+		if s.OnCall != nil {
+			errText := ""
+			if res.IsError {
+				errText = res.Content[0].Text
+			}
+			s.OnCall(ctx, t.Name, !res.IsError, time.Since(start), errText)
 		}
 	}()
 	if len(args) == 0 || string(args) == "null" {

@@ -361,6 +361,9 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	if p := in.Validate(); len(p) > 0 {
 		return res, &ValidationError{p}
 	}
+	if in.Deadline != "" && in.Deadline < s.today() {
+		return res, &ValidationError{[]string{"deadline " + in.Deadline + " has passed: call skip_item with reason \"deadline passed\" instead"}}
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return res, err
@@ -555,13 +558,37 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 
 const openStatuses = `COALESCE(st.status, 'new') IN ('new', 'seen', 'interested')`
 
-// Top returns the best open cards: highest fit first, then the nearest deadline.
-func (s *Service) Top(ctx context.Context, n int) ([]Card, error) {
-	if n <= 0 || n > 20 {
-		n = 3
+// Top returns open cards with fit >= minFit: highest fit first, then the nearest deadline.
+// Nothing is hidden by default: the digest groups cards by fit instead of cutting them.
+func (s *Service) Top(ctx context.Context, n, minFit int) ([]Card, error) {
+	if n <= 0 || n > 50 {
+		n = 10
 	}
-	return s.cards(ctx, `WHERE `+openStatuses+` AND (o.deadline IS NULL OR o.deadline >= ?)
-		ORDER BY o.fit_score DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), n)
+	return s.cards(ctx, `WHERE `+openStatuses+` AND (o.deadline IS NULL OR o.deadline >= ?) AND o.fit_score >= ?
+		ORDER BY o.fit_score DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), minFit, n)
+}
+
+// MarkShown records which cards went out in today's digest (metrics: shown -> interested -> applied).
+func (s *Service) MarkShown(ctx context.Context, ids []int64) (int, error) {
+	if len(ids) == 0 || len(ids) > 50 {
+		return 0, &ValidationError{[]string{"opportunity_ids: 1-50 ids"}}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	for _, id := range ids {
+		r, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO digest_shown (opportunity_id, shown_on)
+			SELECT id, ? FROM opportunities WHERE id = ?`, s.today(), id)
+		if err != nil {
+			return 0, err
+		}
+		k, _ := r.RowsAffected()
+		n += int(k)
+	}
+	return n, tx.Commit()
 }
 
 // Find searches cards by title, org or link (for merging duplicates).

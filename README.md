@@ -23,6 +23,7 @@ go build -o radar ./cmd/radar
 ./radar runs               # source health
 ./radar items -n 20        # newest items
 ./radar top -n 10          # best open opportunity cards
+./radar stats -days 30     # metrics: sources alive? funnel useful? AI quality?
 ./radar mcp                # MCP server on stdio (for Antigravity)
 ```
 
@@ -83,11 +84,25 @@ everything it sends.
 | `top_for_me` | best open cards: fit, then nearest deadline |
 | `upcoming_deadlines` / `mark_reminded` | 7d / 2d reminders, never twice |
 | `set_status` / `add_feedback` | statuses and feedback from chat (`skipped` needs a reason) |
+| `mark_shown` / `radar_stats` | what went out in the digest; metrics |
 
 The student's profile is **not** stored here: the AI reads current goals from the second-brain note
 `main/start-here` on every run. The one hard rule lives in code: with `RADAR_ADULT_FROM=YYYY-MM-DD` (set in the MCP
 config, outside git), a card with `min_age` 18+ whose deadline is before that date gets `fit_score` ≤ 20 and a
 "missing: age" line.
+
+### Metrics (`radar stats`)
+
+North Star: **applications this month**. Around it, three questions:
+
+- **Is it alive?** runs and ok runs per source, new items, last ok run.
+- **Is it useful?** funnel: found → skipped by AI → cards → shown in digest → interested → applying → applied → accepted.
+  Low conversion from shown to interested means fit scores are off.
+- **Is the AI good?** normalizer backlog, MCP tool calls and errors (every call is logged in `tool_calls`), feedback
+  (`fit_wrong`, `good_pick`, `missed`).
+
+Nothing is cut by fit: the digest shows fit ≥ 50 in detail, 20–49 as one line each, and only counts the rest
+("better to read one extra card than miss a chance"). A deadline in the past is rejected by code (use `skip_item`).
 
 ### Secrets
 
