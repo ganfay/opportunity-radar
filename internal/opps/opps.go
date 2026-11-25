@@ -1,0 +1,691 @@
+// Package opps turns raw items into opportunity cards and tracks their status.
+//
+// The AI normalizer (through MCP) only proposes data. Everything it sends is
+// validated here: enums, lengths, dates, that a link really comes from the
+// source item, that the item did not change since it was read. Hard rules
+// (age) are applied here, not trusted to the prompt.
+package opps
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const dateLayout = "2006-01-02"
+
+var (
+	Types         = []string{"internship", "grant", "event", "job", "practice", "other"}
+	Statuses      = []string{"new", "seen", "interested", "skipped", "applying", "applied", "accepted", "rejected"}
+	FeedbackKinds = []string{"note", "fit_wrong", "good_pick", "missed"}
+	Formats       = []string{"remote", "offline", "hybrid"}
+)
+
+// AgeCap is the highest fit score an opportunity can have when its age limit
+// is not met by the deadline.
+const AgeCap = 20
+
+// ValidationError lists every problem at once, so the AI can fix all in one retry.
+type ValidationError struct{ Problems []string }
+
+func (e *ValidationError) Error() string {
+	return "invalid input, fix and call again:\n- " + strings.Join(e.Problems, "\n- ")
+}
+
+type Service struct {
+	DB *sql.DB
+	// AdultFrom is the date (YYYY-MM-DD) the user reaches the age limit. Empty disables the age rule.
+	AdultFrom string
+	Now       func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) today() string { return s.now().Format(dateLayout) }
+func (s *Service) stamp() string { return s.now().UTC().Format(time.RFC3339) }
+
+func null(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+// ---------- pending items ----------
+
+type PendingItem struct {
+	RawItemID   int64           `json:"raw_item_id"`
+	ContentHash string          `json:"content_hash"`
+	Source      string          `json:"source"`
+	Kind        string          `json:"kind"`
+	Where       string          `json:"where"`
+	URL         string          `json:"url,omitempty"`
+	Title       string          `json:"title"`
+	Text        string          `json:"text"`
+	Truncated   bool            `json:"truncated,omitempty"`
+	Meta        json.RawMessage `json:"meta,omitempty"`
+	// Set when this item already belongs to a card: pass it as opportunity_id to update the card.
+	OpportunityID int64 `json:"update_opportunity_id,omitempty"`
+}
+
+type PendingResult struct {
+	AutoSkipped int           `json:"auto_skipped"`
+	Remaining   int           `json:"remaining_total"`
+	Items       []PendingItem `json:"items"`
+}
+
+const maxText = 4000
+
+const pendingWhere = `gone_at IS NULL AND (normalized_hash IS NULL OR normalized_hash <> content_hash)`
+
+// Pending returns items the AI still has to look at. It first skips, without AI,
+// what code can decide alone (closed rows, passed deadlines).
+func (s *Service) Pending(ctx context.Context, limit int) (PendingResult, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	var res PendingResult
+	n, err := s.AutoSkip(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.AutoSkipped = n
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM raw_items WHERE `+pendingWhere).Scan(&res.Remaining); err != nil {
+		return res, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, content_hash, source, kind, parent, url, title, body, meta,
+		COALESCE((SELECT opportunity_id FROM opportunity_sources s WHERE s.raw_item_id = raw_items.id ORDER BY opportunity_id LIMIT 1), 0)
+		FROM raw_items WHERE `+pendingWhere+` ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return res, err
+	}
+	defer rows.Close()
+	res.Items = []PendingItem{}
+	for rows.Next() {
+		var it PendingItem
+		var meta string
+		if err := rows.Scan(&it.RawItemID, &it.ContentHash, &it.Source, &it.Kind, &it.Where, &it.URL, &it.Title, &it.Text, &meta, &it.OpportunityID); err != nil {
+			return res, err
+		}
+		if utf8.RuneCountInString(it.Text) > maxText {
+			it.Text = string([]rune(it.Text)[:maxText])
+			it.Truncated = true
+		}
+		if meta != "{}" {
+			it.Meta = json.RawMessage(meta)
+		}
+		res.Items = append(res.Items, it)
+	}
+	return res, rows.Err()
+}
+
+// AutoSkip marks pending Notion rows that are Closed or past their deadline.
+func (s *Service) AutoSkip(ctx context.Context) (int, error) {
+	type skip struct {
+		id     int64
+		reason string
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, meta FROM raw_items WHERE kind = 'notion_row' AND `+pendingWhere)
+	if err != nil {
+		return 0, err
+	}
+	var skips []skip
+	today := s.today()
+	for rows.Next() {
+		var id int64
+		var meta string
+		if err := rows.Scan(&id, &meta); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		var m struct {
+			Status   string `json:"Status"`
+			Deadline string `json:"Deadline"`
+		}
+		_ = json.Unmarshal([]byte(meta), &m)
+		switch {
+		case strings.EqualFold(m.Status, "Closed"):
+			skips = append(skips, skip{id, "auto: closed in source"})
+		case len(m.Deadline) >= 10 && m.Deadline[:10] < today:
+			skips = append(skips, skip{id, "auto: deadline passed"})
+		}
+	}
+	rows.Close() // one connection: close before writing
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(skips) == 0 {
+		return 0, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, sk := range skips {
+		if err := s.markSkipped(ctx, tx, sk.id, sk.reason); err != nil {
+			return 0, err
+		}
+	}
+	return len(skips), tx.Commit()
+}
+
+// markSkipped marks the current version of a raw item as processed. If the item
+// already belongs to a card that the owner has not acted on, the card is skipped too.
+func (s *Service) markSkipped(ctx context.Context, tx *sql.Tx, rawID int64, reason string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE raw_items SET normalized_hash = content_hash, normalize_note = ? WHERE id = ?`, reason, rawID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at)
+		SELECT s.opportunity_id, 'skipped', ?, ? FROM opportunity_sources s
+		LEFT JOIN opportunity_status st ON st.opportunity_id = s.opportunity_id
+		WHERE s.raw_item_id = ? AND COALESCE(st.status, 'new') IN ('new', 'seen')`,
+		"source: "+reason, s.stamp(), rawID)
+	return err
+}
+
+// Skip records that a raw item is not an opportunity.
+func (s *Service) Skip(ctx context.Context, rawID int64, hash, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if n := utf8.RuneCountInString(reason); n < 3 || n > 300 {
+		return &ValidationError{[]string{"reason: 3-300 characters, e.g. \"not an opportunity: club meeting recap\""}}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var cur string
+	err = tx.QueryRowContext(ctx, `SELECT content_hash FROM raw_items WHERE id = ?`, rawID).Scan(&cur)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &ValidationError{[]string{fmt.Sprintf("raw_item_id %d does not exist", rawID)}}
+	}
+	if err != nil {
+		return err
+	}
+	if cur != hash {
+		return &ValidationError{[]string{fmt.Sprintf("raw_item_id %d changed since you read it: call pending_items again", rawID)}}
+	}
+	if err := s.markSkipped(ctx, tx, rawID, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---------- save ----------
+
+type SourceRef struct {
+	RawItemID   int64  `json:"raw_item_id"`
+	ContentHash string `json:"content_hash"`
+}
+
+type SaveInput struct {
+	OpportunityID int64       `json:"opportunity_id,omitempty"`
+	Sources       []SourceRef `json:"sources"`
+	Title         string      `json:"title"`
+	Org           string      `json:"org,omitempty"`
+	Type          string      `json:"type"`
+	Deadline      string      `json:"deadline,omitempty"`
+	Requirements  string      `json:"requirements,omitempty"`
+	Link          string      `json:"link,omitempty"`
+	Summary       string      `json:"summary,omitempty"`
+	Format        string      `json:"format,omitempty"`
+	MinAge        int         `json:"min_age,omitempty"`
+	FitScore      *int        `json:"fit_score"`
+	FitReasons    []string    `json:"fit_reasons"`
+	Missing       []string    `json:"missing,omitempty"`
+}
+
+type SaveResult struct {
+	OpportunityID int64    `json:"opportunity_id"`
+	Created       bool     `json:"created"`
+	FitScore      int      `json:"fit_score"`
+	Notes         []string `json:"notes,omitempty"`
+}
+
+func checkLen(p *[]string, field, v string, min, max int) {
+	if n := utf8.RuneCountInString(v); n < min || n > max {
+		if min > 0 {
+			*p = append(*p, fmt.Sprintf("%s: %d-%d characters (got %d)", field, min, max, n))
+		} else {
+			*p = append(*p, fmt.Sprintf("%s: at most %d characters (got %d)", field, max, n))
+		}
+	}
+}
+
+func trimAll(xs []string) []string {
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Validate checks the card itself (no DB). Exported for tests.
+func (in *SaveInput) Validate() []string {
+	in.Title, in.Org, in.Type = strings.TrimSpace(in.Title), strings.TrimSpace(in.Org), strings.TrimSpace(in.Type)
+	in.Deadline, in.Link, in.Format = strings.TrimSpace(in.Deadline), strings.TrimSpace(in.Link), strings.TrimSpace(in.Format)
+	in.Summary, in.Requirements = strings.TrimSpace(in.Summary), strings.TrimSpace(in.Requirements)
+	in.FitReasons, in.Missing = trimAll(in.FitReasons), trimAll(in.Missing)
+
+	var p []string
+	if len(in.Sources) == 0 || len(in.Sources) > 20 {
+		p = append(p, "sources: 1-20 items of {raw_item_id, content_hash} from pending_items")
+	}
+	if !slices.Contains(Types, in.Type) {
+		p = append(p, "type: one of "+strings.Join(Types, ", "))
+	}
+	checkLen(&p, "title", in.Title, 3, 200)
+	checkLen(&p, "org", in.Org, 0, 120)
+	checkLen(&p, "summary", in.Summary, 0, 1000)
+	checkLen(&p, "requirements", in.Requirements, 0, 1000)
+	if in.Format != "" && !slices.Contains(Formats, in.Format) {
+		p = append(p, "format: one of "+strings.Join(Formats, ", ")+" or empty")
+	}
+	if in.Deadline != "" {
+		if d, err := time.Parse(dateLayout, in.Deadline); err != nil {
+			p = append(p, "deadline: YYYY-MM-DD, or leave it empty when the source gives none")
+		} else if d.Year() < 2020 || d.Year() > 2035 {
+			p = append(p, "deadline: year looks wrong")
+		}
+	}
+	if in.Link != "" {
+		u, err := url.Parse(in.Link)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			p = append(p, "link: absolute http(s) URL or empty")
+		}
+	}
+	if in.FitScore == nil {
+		p = append(p, "fit_score: required, 0-100")
+	} else if *in.FitScore < 0 || *in.FitScore > 100 {
+		p = append(p, "fit_score: 0-100")
+	}
+	if len(in.FitReasons) == 0 || len(in.FitReasons) > 5 {
+		p = append(p, "fit_reasons: 1-5 short reasons")
+	}
+	if len(in.Missing) > 5 {
+		p = append(p, "missing: at most 5 items")
+	}
+	for _, r := range append(append([]string{}, in.FitReasons...), in.Missing...) {
+		checkLen(&p, "each reason", r, 1, 300)
+	}
+	if in.MinAge < 0 || in.MinAge > 99 {
+		p = append(p, "min_age: 0-99 (0 = no age limit)")
+	}
+	return p
+}
+
+// flatten collects every string inside a JSON value (links, contacts, ...).
+func flatten(raw string) []string {
+	var v any
+	if json.Unmarshal([]byte(raw), &v) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			out = append(out, t)
+		case []any:
+			for _, x := range t {
+				walk(x)
+			}
+		case map[string]any:
+			for _, x := range t {
+				walk(x)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+// Save creates a card, or updates one (opportunity_id, or the card the items already belong to).
+func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
+	var res SaveResult
+	if p := in.Validate(); len(p) > 0 {
+		return res, &ValidationError{p}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback()
+
+	var p []string
+	target := in.OpportunityID
+	var haystack []string
+	for _, src := range in.Sources {
+		var hash, u, body, meta string
+		var gone sql.NullString
+		var linked int64
+		err := tx.QueryRowContext(ctx, `SELECT content_hash, gone_at, url, body, meta,
+			COALESCE((SELECT opportunity_id FROM opportunity_sources s WHERE s.raw_item_id = raw_items.id ORDER BY opportunity_id LIMIT 1), 0)
+			FROM raw_items WHERE id = ?`, src.RawItemID).Scan(&hash, &gone, &u, &body, &meta, &linked)
+		if errors.Is(err, sql.ErrNoRows) {
+			p = append(p, fmt.Sprintf("raw_item_id %d does not exist", src.RawItemID))
+			continue
+		}
+		if err != nil {
+			return res, err
+		}
+		if hash != src.ContentHash {
+			p = append(p, fmt.Sprintf("raw_item_id %d changed since you read it: call pending_items again", src.RawItemID))
+		}
+		if gone.Valid {
+			p = append(p, fmt.Sprintf("raw_item_id %d is gone from the source", src.RawItemID))
+		}
+		if linked != 0 {
+			switch {
+			case target == 0:
+				target = linked
+			case target != linked:
+				p = append(p, fmt.Sprintf("raw_item_id %d already belongs to opportunity %d: pass opportunity_id %d", src.RawItemID, linked, linked))
+			}
+		}
+		haystack = append(haystack, u, body)
+		haystack = append(haystack, flatten(meta)...)
+	}
+	if target != 0 {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM opportunities WHERE id = ?`, target).Scan(&n); err != nil {
+			return res, err
+		}
+		if n == 0 {
+			p = append(p, fmt.Sprintf("opportunity_id %d does not exist", target))
+		}
+	}
+	if in.Link != "" && !slices.ContainsFunc(haystack, func(h string) bool { return strings.Contains(h, in.Link) }) {
+		p = append(p, "link: copy it from the source item (its url, text or meta links); never build or guess links")
+	}
+	if len(p) > 0 {
+		return res, &ValidationError{p}
+	}
+
+	fit := *in.FitScore
+	missing := in.Missing
+	if note, ok := s.ageRule(in.MinAge, in.Deadline); ok {
+		missing = append(missing, note)
+		if fit > AgeCap {
+			fit = AgeCap
+			res.Notes = append(res.Notes, fmt.Sprintf("fit_score capped at %d by the age rule", AgeCap))
+		}
+	}
+	if in.FitReasons == nil {
+		in.FitReasons = []string{}
+	}
+	if missing == nil {
+		missing = []string{}
+	}
+	reasons, _ := json.Marshal(in.FitReasons)
+	miss, _ := json.Marshal(missing)
+	now := s.stamp()
+	fields := []any{in.Title, null(in.Org), in.Type, null(in.Deadline), null(in.Requirements), null(in.Link),
+		null(in.Summary), fit, string(reasons), string(miss), in.MinAge, null(in.Format), now}
+
+	if target == 0 {
+		r, err := tx.ExecContext(ctx, `INSERT INTO opportunities (title, org, type, deadline, requirements, link, summary,
+			fit_score, fit_reasons, missing, min_age, format, updated_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
+		if err != nil {
+			return res, err
+		}
+		if target, err = r.LastInsertId(); err != nil {
+			return res, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, created_at) VALUES (?, 'new', ?)`, target, now); err != nil {
+			return res, err
+		}
+		res.Created = true
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE opportunities SET title = ?, org = ?, type = ?, deadline = ?, requirements = ?,
+			link = ?, summary = ?, fit_score = ?, fit_reasons = ?, missing = ?, min_age = ?, format = ?, updated_at = ?
+			WHERE id = ?`, append(fields, target)...); err != nil {
+			return res, err
+		}
+	}
+	for _, src := range in.Sources {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO opportunity_sources (opportunity_id, raw_item_id) VALUES (?, ?)`, target, src.RawItemID); err != nil {
+			return res, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE raw_items SET normalized_hash = content_hash, normalize_note = NULL WHERE id = ?`, src.RawItemID); err != nil {
+			return res, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+	res.OpportunityID, res.FitScore = target, fit
+	return res, nil
+}
+
+// ageRule: if the user is too young on the deadline (or the deadline is unknown), say so.
+func (s *Service) ageRule(minAge int, deadline string) (string, bool) {
+	if s.AdultFrom == "" || minAge < 18 {
+		return "", false
+	}
+	adult, err := time.Parse(dateLayout, s.AdultFrom)
+	if err != nil {
+		return "", false
+	}
+	oldEnough := adult.AddDate(minAge-18, 0, 0).Format(dateLayout)
+	if deadline != "" && deadline >= oldEnough {
+		return "", false
+	}
+	return fmt.Sprintf("age %d+ required: you reach it on %s, the deadline is %s", minAge, oldEnough, orUnknown(deadline)), true
+}
+
+func orUnknown(d string) string {
+	if d == "" {
+		return "unknown"
+	}
+	return d
+}
+
+// ---------- cards ----------
+
+type Card struct {
+	ID           int64    `json:"opportunity_id"`
+	Title        string   `json:"title"`
+	Org          string   `json:"org,omitempty"`
+	Type         string   `json:"type"`
+	Deadline     string   `json:"deadline,omitempty"`
+	DaysLeft     *int     `json:"days_left,omitempty"`
+	Link         string   `json:"link,omitempty"`
+	Summary      string   `json:"summary,omitempty"`
+	Requirements string   `json:"requirements,omitempty"`
+	Format       string   `json:"format,omitempty"`
+	MinAge       int      `json:"min_age,omitempty"`
+	FitScore     int      `json:"fit_score"`
+	FitReasons   []string `json:"fit_reasons"`
+	Missing      []string `json:"missing,omitempty"`
+	Status       string   `json:"status"`
+	SourceURLs   []string `json:"source_urls,omitempty"`
+	ReminderDue  string   `json:"reminder_due,omitempty"`
+}
+
+const cardSelect = `SELECT o.id, o.title, COALESCE(o.org, ''), o.type, COALESCE(o.deadline, ''), COALESCE(o.link, ''),
+	COALESCE(o.summary, ''), COALESCE(o.requirements, ''), COALESCE(o.format, ''), COALESCE(o.min_age, 0),
+	COALESCE(o.fit_score, 0), COALESCE(o.fit_reasons, '[]'), COALESCE(o.missing, '[]'), COALESCE(st.status, 'new'),
+	(SELECT json_group_array(r.url) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
+	 WHERE s.opportunity_id = o.id AND r.url <> '')
+	FROM opportunities o LEFT JOIN opportunity_status st ON st.opportunity_id = o.id `
+
+func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, error) {
+	rows, err := s.DB.QueryContext(ctx, cardSelect+tail, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Card{}
+	today, _ := time.Parse(dateLayout, s.today())
+	for rows.Next() {
+		var c Card
+		var reasons, missing, urls string
+		if err := rows.Scan(&c.ID, &c.Title, &c.Org, &c.Type, &c.Deadline, &c.Link, &c.Summary, &c.Requirements,
+			&c.Format, &c.MinAge, &c.FitScore, &reasons, &missing, &c.Status, &urls); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(reasons), &c.FitReasons)
+		_ = json.Unmarshal([]byte(missing), &c.Missing)
+		_ = json.Unmarshal([]byte(urls), &c.SourceURLs)
+		if d, err := time.Parse(dateLayout, c.Deadline); err == nil {
+			n := int(d.Sub(today).Hours() / 24)
+			c.DaysLeft = &n
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+const openStatuses = `COALESCE(st.status, 'new') IN ('new', 'seen', 'interested')`
+
+// Top returns the best open cards: highest fit first, then the nearest deadline.
+func (s *Service) Top(ctx context.Context, n int) ([]Card, error) {
+	if n <= 0 || n > 20 {
+		n = 3
+	}
+	return s.cards(ctx, `WHERE `+openStatuses+` AND (o.deadline IS NULL OR o.deadline >= ?)
+		ORDER BY o.fit_score DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), n)
+}
+
+// Find searches cards by title, org or link (for merging duplicates).
+func (s *Service) Find(ctx context.Context, query string, limit int) ([]Card, error) {
+	query = strings.TrimSpace(query)
+	if n := utf8.RuneCountInString(query); n < 2 || n > 100 {
+		return nil, &ValidationError{[]string{"query: 2-100 characters"}}
+	}
+	if limit <= 0 || limit > 20 {
+		limit = 10
+	}
+	q := "%" + query + "%"
+	return s.cards(ctx, `WHERE o.title LIKE ? OR o.org LIKE ? OR o.link LIKE ? ORDER BY o.updated_at DESC LIMIT ?`, q, q, q, limit)
+}
+
+// Upcoming returns cards worth a deadline reminder in the next `days` days.
+// ReminderDue says which reminder ('7d' or '2d') has not been sent yet.
+func (s *Service) Upcoming(ctx context.Context, days int) ([]Card, error) {
+	if days <= 0 || days > 60 {
+		days = 7
+	}
+	today := s.now()
+	cs, err := s.cards(ctx, `WHERE o.deadline IS NOT NULL AND o.deadline BETWEEN ? AND ?
+		AND COALESCE(st.status, 'new') IN ('new', 'seen', 'interested', 'applying')
+		AND (o.fit_score >= 50 OR st.status IN ('interested', 'applying'))
+		ORDER BY o.deadline, o.fit_score DESC`, today.Format(dateLayout), today.AddDate(0, 0, days).Format(dateLayout))
+	if err != nil {
+		return nil, err
+	}
+	sent := map[int64]map[string]bool{}
+	rows, err := s.DB.QueryContext(ctx, `SELECT opportunity_id, kind FROM reminders_sent`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		var kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if sent[id] == nil {
+			sent[id] = map[string]bool{}
+		}
+		sent[id][kind] = true
+	}
+	rows.Close()
+	for i, c := range cs {
+		switch left := *c.DaysLeft; {
+		case left <= 2 && !sent[c.ID]["2d"]:
+			cs[i].ReminderDue = "2d"
+		case left <= 7 && left > 2 && !sent[c.ID]["7d"]:
+			cs[i].ReminderDue = "7d"
+		}
+	}
+	return cs, rows.Err()
+}
+
+func (s *Service) exists(ctx context.Context, id int64) error {
+	var n int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM opportunities WHERE id = ?`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return &ValidationError{[]string{fmt.Sprintf("opportunity_id %d does not exist", id)}}
+	}
+	return nil
+}
+
+// MarkReminded records a sent reminder so it is never sent twice.
+func (s *Service) MarkReminded(ctx context.Context, id int64, kind string) error {
+	if kind != "7d" && kind != "2d" {
+		return &ValidationError{[]string{"kind: 7d or 2d"}}
+	}
+	if err := s.exists(ctx, id); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO reminders_sent (opportunity_id, kind, sent_at) VALUES (?, ?, ?)`, id, kind, s.stamp())
+	return err
+}
+
+// SetStatus appends a status event. "skipped" needs a reason: it is training data.
+func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string) error {
+	reason = strings.TrimSpace(reason)
+	var p []string
+	if !slices.Contains(Statuses, status) {
+		p = append(p, "status: one of "+strings.Join(Statuses, ", "))
+	}
+	if status == "skipped" && reason == "" {
+		p = append(p, "reason: required for skipped (why it does not fit)")
+	}
+	checkLen(&p, "reason", reason, 0, 500)
+	if len(p) > 0 {
+		return &ValidationError{p}
+	}
+	if err := s.exists(ctx, id); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, ?, ?, ?)`,
+		id, status, null(reason), s.stamp())
+	return err
+}
+
+// AddFeedback stores a note about the radar's choices (opportunityID 0 = general).
+func (s *Service) AddFeedback(ctx context.Context, id int64, kind, text string) (int64, error) {
+	text = strings.TrimSpace(text)
+	var p []string
+	if !slices.Contains(FeedbackKinds, kind) {
+		p = append(p, "kind: one of "+strings.Join(FeedbackKinds, ", "))
+	}
+	checkLen(&p, "text", text, 1, 2000)
+	if len(p) > 0 {
+		return 0, &ValidationError{p}
+	}
+	var ref any
+	if id != 0 {
+		if err := s.exists(ctx, id); err != nil {
+			return 0, err
+		}
+		ref = id
+	}
+	r, err := s.DB.ExecContext(ctx, `INSERT INTO feedback (opportunity_id, kind, text, created_at) VALUES (?, ?, ?, ?)`, ref, kind, text, s.stamp())
+	if err != nil {
+		return 0, err
+	}
+	return r.LastInsertId()
+}

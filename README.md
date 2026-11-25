@@ -8,7 +8,8 @@ North Star: real applications per month, not "how many found".
 - [x] Agreed design: Go, SQLite, secrets outside git
 - [x] Notion collector (KSE Student Development Office): `Можливості`, `Jobs for Students` (database), `Студентська практика`
 - [x] Slack collector (session token `xoxc` + cookie `d`, read-only) — live: 6 channels, 131 messages in 14 days
-- [ ] AI normalizer → opportunity cards, daily digest, statuses from chat (MCP for Antigravity)
+- [x] MCP server `radar mcp`: tools for the AI normalizer, digest, statuses (validated by code)
+- [ ] Register in Antigravity + scheduled normalizer/digest run, Telegram delivery
 - [ ] Alerts delivered to Telegram (now: exit code 2 + `runs.alerts`)
 
 ## Run
@@ -21,6 +22,8 @@ go build -o radar ./cmd/radar
 ./radar secrets init|check # create 0600 template / show which keys are set (never values)
 ./radar runs               # source health
 ./radar items -n 20        # newest items
+./radar top -n 10          # best open opportunity cards
+./radar mcp                # MCP server on stdio (for Antigravity)
 ```
 
 DB: `~/.local/share/opportunity-radar/radar.db` (override with `-db` or `RADAR_DB`).
@@ -65,6 +68,26 @@ The workspace is at its 10/10 app limit, so it uses the browser session: token `
 - Dead session (`invalid_auth` etc.) → alert "log in again"; missing channel → alert; 0 messages in
   all channels → alert. One quiet channel is not an alert.
 - 1.2 s between calls (history is Slack tier 3, ~50/min).
+
+### MCP server (`radar mcp`)
+
+A small dependency-free MCP server (stdio, JSON-RPC). The AI never writes SQL; it calls tools and code checks
+everything it sends.
+
+| Tool | What it does |
+|---|---|
+| `pending_items` | new/edited raw items; Notion rows that are `Closed` or past deadline are skipped by code first |
+| `save_opportunity` | create/update a card; validates enums, lengths, `YYYY-MM-DD`, that the item did not change (`content_hash`), and that the **link is copied from the source** |
+| `skip_item` | not an opportunity, with a reason |
+| `find_opportunities` | search cards to merge duplicates (same thing in Slack and Notion) |
+| `top_for_me` | best open cards: fit, then nearest deadline |
+| `upcoming_deadlines` / `mark_reminded` | 7d / 2d reminders, never twice |
+| `set_status` / `add_feedback` | statuses and feedback from chat (`skipped` needs a reason) |
+
+The student's profile is **not** stored here: the AI reads current goals from the second-brain note
+`main/start-here` on every run. The one hard rule lives in code: with `RADAR_ADULT_FROM=YYYY-MM-DD` (set in the MCP
+config, outside git), a card with `min_age` 18+ whose deadline is before that date gets `fit_score` ≤ 20 and a
+"missing: age" line.
 
 ### Secrets
 
