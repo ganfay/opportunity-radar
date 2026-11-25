@@ -50,7 +50,7 @@ func setup(t *testing.T) (*Service, map[string]PendingItem) {
 }
 
 func ref(it PendingItem) []SourceRef { return []SourceRef{{it.RawItemID, it.ContentHash}} }
-func score(n int) *int              { return &n }
+func score(n int) *int               { return &n }
 
 func problems(t *testing.T, err error) string {
 	t.Helper()
