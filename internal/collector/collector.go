@@ -44,6 +44,12 @@ type Result struct {
 	// Counts per sub-target (e.g. "Jobs for Students/rows"). A zero count is an alert:
 	// silent breakage (expired token, changed page layout) is the main risk.
 	Counts map[string]int
+	// Warnings become alerts too (e.g. "channel not found").
+	Warnings []string
+	// Snapshot: the result is the full current state of the source, so items
+	// missing from it are gone (Notion). Incremental sources (Slack: a time
+	// window) set false and never mark anything gone.
+	Snapshot bool
 }
 
 // Collector is one source.

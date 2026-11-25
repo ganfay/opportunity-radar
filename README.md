@@ -7,7 +7,7 @@ North Star: real applications per month, not "how many found".
 
 - [x] Agreed design: Go, SQLite, secrets outside git
 - [x] Notion collector (KSE Student Development Office): `Можливості`, `Jobs for Students` (database), `Студентська практика`
-- [ ] Slack collector (session token `xoxc` + cookie `d`, read-only)
+- [x] Slack collector (session token `xoxc` + cookie `d`, read-only) — tested on a fake server; needs real secrets
 - [ ] AI normalizer → opportunity cards, daily digest, statuses from chat (MCP for Antigravity)
 - [ ] Alerts delivered to Telegram (now: exit code 2 + `runs.alerts`)
 
@@ -16,6 +16,9 @@ North Star: real applications per month, not "how many found".
 ```bash
 go build -o radar ./cmd/radar
 ./radar collect notion     # fetch, diff by hash, store
+./radar collect all        # notion + slack (slack failing never blocks notion)
+./radar slack channels     # check session, list channels (★ = watched)
+./radar secrets init|check # create 0600 template / show which keys are set (never values)
 ./radar runs               # source health
 ./radar items -n 20        # newest items
 ```
@@ -48,10 +51,26 @@ every watched part (`<page>/sections`, `Jobs for Students/rows`) is counted and 
 - Items that disappear get `gone_at`, but only after a healthy run (a broken run never wipes data).
 - Requests are spaced 350 ms apart with a custom User-Agent (Cloudflare blocks default ones and bursts).
 
+### Slack collector (plan B)
+
+The workspace is at its 10/10 app limit, so it uses the browser session: token `xoxc-…` + cookie `d`.
+
+- **Read-only by construction**: the client has an allowlist (`auth.test`, `conversations.list`,
+  `conversations.history`, `users.info`); any other method is refused before the network.
+  `conversations.history` does not change read state, so channels never get marked as read.
+- Every run re-reads the last 14 days of the watched channels (default `channel-a`, `students`,
+  `students-dev`, `events`, `general`; override with `RADAR_SLACK_CHANNELS=a,b`). No cursor state;
+  the content hash finds new/edited messages. Slack runs are not snapshots, so nothing is marked gone.
+- Unchanged messages reuse the stored body, so user names are resolved only for new messages.
+- Dead session (`invalid_auth` etc.) → alert "log in again"; missing channel → alert; 0 messages in
+  all channels → alert. One quiet channel is not an alert.
+- 1.2 s between calls (history is Slack tier 3, ~50/min).
+
 ### Secrets
 
-Never in git, never in logs. Planned: `~/.config/opportunity-radar/secrets.env`, the program refuses
-to start if its permissions are wider than `0600`. Notion needs no secrets.
+`~/.config/opportunity-radar/secrets.env` (or `$RADAR_SECRETS`). The program refuses to read it if the
+mode is wider than `0600`. `secrets.Secret` prints as `***` in `fmt`/JSON, errors name keys but never
+values. Notion needs no secrets.
 
 ### Security
 

@@ -24,7 +24,7 @@ func TestSaveRunDiff(t *testing.T) {
 
 	run := func(alerts []string, runErr error, items ...collector.Item) RunStats {
 		t.Helper()
-		st, err := s.SaveRun(ctx, "notion", time.Now(), collector.Result{Items: items}, alerts, runErr)
+		st, err := s.SaveRun(ctx, "notion", time.Now(), collector.Result{Items: items, Snapshot: true}, alerts, runErr)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -39,7 +39,7 @@ func New() *Collector {
 func (c *Collector) Name() string { return "notion" }
 
 func (c *Collector) Collect(ctx context.Context, prior collector.Prior) (collector.Result, error) {
-	res := collector.Result{Counts: map[string]int{}}
+	res := collector.Result{Counts: map[string]int{}, Snapshot: true}
 	for _, t := range c.Targets {
 		if err := c.collectTarget(ctx, t, prior, &res); err != nil {
 			return res, fmt.Errorf("%s: %w", t.Name, err)

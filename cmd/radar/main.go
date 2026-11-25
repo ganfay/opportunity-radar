@@ -14,10 +14,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ganfay/opportunity-radar/internal/collector"
 	"github.com/ganfay/opportunity-radar/internal/collector/notion"
+	"github.com/ganfay/opportunity-radar/internal/collector/slack"
+	"github.com/ganfay/opportunity-radar/internal/secrets"
 	"github.com/ganfay/opportunity-radar/internal/store"
 )
 
@@ -46,7 +50,106 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion | runs | items [-n N]")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N]")
+}
+
+func newNotion(logf func(string, ...any)) collector.Collector {
+	c := notion.New()
+	c.Log = logf
+	return c
+}
+
+func newSlack(logf func(string, ...any)) (*slack.Collector, error) {
+	sec, err := secrets.Load(secrets.DefaultPath())
+	if err != nil {
+		return nil, err
+	}
+	tok, err := sec.Get("SLACK_XOXC")
+	if err != nil {
+		return nil, err
+	}
+	cookie, err := sec.Get("SLACK_D_COOKIE")
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(tok.Value(), "xoxc-") {
+		return nil, fmt.Errorf("SLACK_XOXC must start with xoxc-")
+	}
+	channels := slack.DefaultChannels
+	if v := os.Getenv("RADAR_SLACK_CHANNELS"); v != "" {
+		channels = strings.Split(v, ",")
+	}
+	const workspace = "myteam"
+	return &slack.Collector{
+		Client:    slack.NewClient(workspace, tok, cookie),
+		Workspace: workspace,
+		Channels:  channels,
+		Lookback:  14 * 24 * time.Hour,
+		Now:       time.Now,
+		Log:       logf,
+	}, nil
+}
+
+func printSlackChannels(ctx context.Context, sc *slack.Collector) error {
+	url, user, err := sc.Client.AuthTest(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("logged in to %s as %s\n", url, user)
+	chs, err := sc.Client.Channels(ctx)
+	if err != nil {
+		return err
+	}
+	sort.Slice(chs, func(i, j int) bool { return chs[i].NumMembers > chs[j].NumMembers })
+	watched := map[string]bool{}
+	for _, c := range sc.Channels {
+		watched[strings.TrimPrefix(c, "#")] = true
+	}
+	for _, c := range chs {
+		mark := "  "
+		if watched[c.Name] {
+			mark = "★ "
+		}
+		member := ""
+		if c.IsMember {
+			member = " (member)"
+		}
+		fmt.Printf("%s#%-35s %5d people%s\n", mark, c.Name, c.NumMembers, member)
+	}
+	return nil
+}
+
+func secretsCmd(sub string) error {
+	path := secrets.DefaultPath()
+	switch sub {
+	case "init":
+		if err := secrets.Init(path); err != nil {
+			return err
+		}
+		fmt.Printf("created %s (mode 600). Open it in an editor and fill the values.\n", path)
+		return nil
+	case "check":
+		s, err := secrets.Load(path)
+		if err != nil {
+			return err
+		}
+		keys := s.Keys()
+		names := make([]string, 0, len(keys))
+		for k := range keys {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		fmt.Printf("%s: mode OK\n", path)
+		for _, k := range names {
+			state := "empty"
+			if keys[k] {
+				state = "set"
+			}
+			fmt.Printf("  %-16s %s\n", k, state) // never the value
+		}
+		return nil
+	}
+	return usage()
 }
 
 func run(args []string) error {
@@ -67,14 +170,54 @@ func run(args []string) error {
 	}
 	defer st.Close()
 
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	switch fs.Arg(0) {
 	case "collect":
-		if fs.Arg(1) != "notion" {
+		var cs []collector.Collector
+		var alerted bool
+		switch fs.Arg(1) {
+		case "notion":
+			cs = append(cs, newNotion(logf))
+		case "slack":
+			sc, err := newSlack(logf)
+			if err != nil {
+				return err
+			}
+			cs = append(cs, sc)
+		case "all":
+			cs = append(cs, newNotion(logf))
+			if sc, err := newSlack(logf); err != nil {
+				fmt.Fprintln(os.Stderr, "ALERT: slack not configured:", err)
+				alerted = true
+			} else {
+				cs = append(cs, sc)
+			}
+		default:
 			return usage()
 		}
-		c := notion.New()
-		c.Log = func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
-		return collect(ctx, st, c)
+		// Run every source even if one fails: a dead Slack session must not hide Notion news.
+		for _, c := range cs {
+			if err := collect(ctx, st, c); err == errAlert {
+				alerted = true
+			} else if err != nil {
+				return err
+			}
+		}
+		if alerted {
+			return errAlert
+		}
+		return nil
+	case "slack":
+		if fs.Arg(1) != "channels" {
+			return usage()
+		}
+		sc, err := newSlack(logf)
+		if err != nil {
+			return err
+		}
+		return printSlackChannels(ctx, sc)
+	case "secrets":
+		return secretsCmd(fs.Arg(1))
 	case "runs":
 		return printRuns(ctx, st)
 	case "items":
@@ -105,6 +248,7 @@ func collect(ctx context.Context, st *store.Store, c collector.Collector) error 
 			alerts = append(alerts, fmt.Sprintf("%s: %q returned 0 items", c.Name(), target))
 		}
 	}
+	alerts = append(alerts, res.Warnings...)
 	if runErr == nil && len(res.Items) == 0 {
 		alerts = append(alerts, fmt.Sprintf("%s returned 0 items in total", c.Name()))
 	}

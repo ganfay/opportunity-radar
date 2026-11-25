@@ -120,8 +120,8 @@ type RunStats struct {
 }
 
 // SaveRun writes the items and the run record in one transaction.
-// Items missing from a healthy run are marked gone; an unhealthy run (error or
-// alerts) never marks anything gone, so a broken source can't wipe the list.
+// Items missing from a healthy snapshot run are marked gone; an unhealthy run
+// (error or alerts) never marks anything gone, so a broken source can't wipe the list.
 func (s *Store) SaveRun(ctx context.Context, source string, started time.Time, res collector.Result, alerts []string, runErr error) (RunStats, error) {
 	st := RunStats{Alerts: alerts}
 	ts := now()
@@ -171,7 +171,7 @@ func (s *Store) SaveRun(ctx context.Context, source string, started time.Time, r
 	}
 
 	healthy := runErr == nil && len(alerts) == 0
-	if healthy {
+	if healthy && res.Snapshot {
 		r, err := tx.ExecContext(ctx, `UPDATE raw_items SET gone_at=? WHERE source=? AND gone_at IS NULL AND last_seen_at < ?`, ts, source, ts)
 		if err != nil {
 			return st, err
