@@ -1,0 +1,6 @@
+# local data and secrets never go to git
+*.db
+*.db-*
+*.env
+secrets*
+/radar

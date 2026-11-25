@@ -1,0 +1,53 @@
+// Package collector defines what every source (Notion, Slack, Moodle) returns.
+// Collectors never call AI: they only fetch and flatten source data.
+package collector
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
+
+// Item is one unit of source content: a database row, a page section, a Slack message.
+type Item struct {
+	ExternalID string // stable id inside the source
+	Kind       string // notion_row | notion_section | slack_message
+	Parent     string // page or channel name
+	URL        string
+	Title      string
+	Body       string
+	Meta       map[string]any // structured fields; must be JSON-serializable
+	Version    string         // source edit marker; not part of the hash
+}
+
+// Hash is the content fingerprint used for diffing. Version is excluded on purpose:
+// an edit that changes nothing visible must not count as "changed".
+func (it Item) Hash() string {
+	meta, _ := json.Marshal(it.Meta) // map keys are sorted -> stable output
+	h := sha256.New()
+	for _, part := range []string{it.Kind, it.Title, it.URL, it.Body, string(meta)} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Prior is what the store already knows; collectors use it to skip expensive refetches.
+type Prior interface {
+	Lookup(externalID string) (version, body string, ok bool)
+}
+
+// Result of one collector run.
+type Result struct {
+	Items []Item
+	// Counts per sub-target (e.g. "Jobs for Students/rows"). A zero count is an alert:
+	// silent breakage (expired token, changed page layout) is the main risk.
+	Counts map[string]int
+}
+
+// Collector is one source.
+type Collector interface {
+	Name() string
+	Collect(ctx context.Context, prior Prior) (Result, error)
+}
