@@ -9,8 +9,10 @@ North Star: real applications per month, not "how many found".
 - [x] Notion collector (KSE Student Development Office): `Можливості`, `Jobs for Students` (database), `Студентська практика`
 - [x] Slack collector (session token `xoxc` + cookie `d`, read-only) — live: 6 channels, 131 messages in 14 days
 - [x] MCP server `radar mcp`: tools for the AI normalizer, digest, statuses (validated by code)
-- [ ] Register in Antigravity + scheduled normalizer/digest run, Telegram delivery
-- [ ] Alerts delivered to Telegram (now: exit code 2 + `runs.alerts`)
+- [x] Registered in Antigravity (`~/.gemini/config/mcp_config.json`) + Automation `Opportunity Radar Daily`
+  (`~/.gemini/config/sidecars/opportunity-radar-daily/`): collect → normalize → Telegram digest, once a day
+- [ ] Statuses from Telegram replies (`#id цікаво / подав`)
+- [x] Alerts delivered to Telegram (⚠️ section of the daily digest)
 
 ## Run
 
