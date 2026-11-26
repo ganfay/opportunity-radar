@@ -86,10 +86,11 @@ func (c *Client) Updates(ctx context.Context, offset int64) ([]Update, error) {
 }
 
 // Send sends HTML text (split into 4000-char parts), as a reply when replyTo != 0.
-func (c *Client) Send(ctx context.Context, chatID int64, html string, replyTo int64) error {
+// silent = no notification sound (confirmations); the daily digest is sent loud by send_tg.py.
+func (c *Client) Send(ctx context.Context, chatID int64, html string, replyTo int64, silent bool) error {
 	for i, part := range chunks(html, 4000) {
 		p := map[string]any{"chat_id": chatID, "text": part, "parse_mode": "HTML",
-			"link_preview_options": map[string]any{"is_disabled": true}}
+			"link_preview_options": map[string]any{"is_disabled": true}, "disable_notification": silent}
 		if replyTo != 0 && i == 0 {
 			p["reply_parameters"] = map[string]any{"message_id": replyTo, "allow_sending_without_reply": true}
 		}

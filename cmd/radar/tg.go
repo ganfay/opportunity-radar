@@ -69,15 +69,16 @@ func tgSync(ctx context.Context, st *store.Store) error {
 		return err
 	}
 	handled, ignored := 0, 0
+	var replies []string
+	applied := false
 	for _, u := range ups {
 		if m := u.Message; m != nil && m.Text != "" {
 			if m.Chat.ID != chatID {
 				ignored++
 			} else {
-				reply := handleMessage(ctx, svc, telegram.Parse(m.Text))
-				if err := tg.Send(ctx, chatID, reply, m.MessageID); err != nil {
-					fmt.Fprintln(os.Stderr, "tg: reply failed:", err)
-				}
+				reply, a := handleMessage(ctx, svc, telegram.Parse(m.Text))
+				replies = append(replies, reply)
+				applied = applied || a
 				handled++
 			}
 		}
@@ -86,21 +87,32 @@ func tgSync(ctx context.Context, st *store.Store) error {
 			return err
 		}
 	}
+	// One silent message per sync, not one loud reply per message.
+	if len(replies) > 0 {
+		if applied {
+			if s, err := svc.Stats(ctx, 30); err == nil {
+				replies = append(replies, fmt.Sprintf("🚀 Заявок цього місяця: <b>%d</b>", s.AppliedThisMonth))
+			}
+		}
+		if err := tg.Send(ctx, chatID, strings.Join(replies, "\n\n"), 0, true); err != nil {
+			fmt.Fprintln(os.Stderr, "tg: reply failed:", err)
+		}
+	}
 	if len(ups) > 0 {
 		fmt.Printf("tg: %d messages handled, %d from other chats ignored\n", handled, ignored)
 	}
 	return nil
 }
 
-func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) string {
+func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (string, bool) {
 	var out []string
 	switch p.Command {
 	case "/top":
-		return tgTop(ctx, svc)
+		return tgTop(ctx, svc), false
 	case "/stats":
-		return tgStats(ctx, svc)
+		return tgStats(ctx, svc), false
 	case "/start", "/help":
-		return tgHelp
+		return tgHelp, false
 	case "":
 	default:
 		out = append(out, "Не знаю команду "+html.EscapeString(p.Command)+".")
@@ -137,21 +149,16 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) st
 			continue
 		}
 		if n.OpportunityID != 0 {
-			out = append(out, fmt.Sprintf("📝 #%d: записав відгук. Якщо вже подався — <code>#%d подав</code>, нагадати — <code>#%d пізніше</code>",
+			out = append(out, fmt.Sprintf("📝 #%d: відгук записав (подався? <code>#%d подав</code> · нагадати: <code>#%d пізніше</code>)",
 				n.OpportunityID, n.OpportunityID, n.OpportunityID))
 		} else {
-			out = append(out, "📝 Записав відгук — ШІ врахує його в наступному дайджесті.")
+			out = append(out, "📝 Відгук записав, врахую в наступному дайджесті.")
 		}
 	}
 	if len(out) == 0 {
-		return tgHelp
+		return tgHelp, false
 	}
-	if appliedNow {
-		if s, err := svc.Stats(ctx, 30); err == nil {
-			out = append(out, fmt.Sprintf("🚀 Заявок цього місяця: <b>%d</b>", s.AppliedThisMonth))
-		}
-	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), appliedNow
 }
 
 func shortErr(err error) string {
@@ -160,28 +167,76 @@ func shortErr(err error) string {
 }
 
 func tgTop(ctx context.Context, svc *opps.Service) string {
-	cs, err := svc.Top(ctx, 15, 0, false)
+	mine, err := svc.InProgress(ctx)
 	if err != nil {
 		return "⚠️ " + html.EscapeString(err.Error())
 	}
-	if len(cs) == 0 {
-		return "Відкритих карток нема."
+	all, err := svc.Top(ctx, 40, 0, false)
+	if err != nil {
+		return "⚠️ " + html.EscapeString(err.Error())
+	}
+	inMine := map[int64]bool{}
+	for _, c := range mine {
+		inMine[c.ID] = true
+	}
+	var hot, maybe []opps.Card
+	weak := 0
+	for _, c := range all {
+		switch {
+		case inMine[c.ID]:
+		case c.FitScore >= 50:
+			hot = append(hot, c)
+		case c.FitScore >= 20:
+			maybe = append(maybe, c)
+		default:
+			weak++
+		}
 	}
 	var b strings.Builder
-	b.WriteString("🎯 <b>Відкриті картки</b>\n")
-	for _, c := range cs {
-		fmt.Fprintf(&b, "\n<b>#%d</b> [%d] %s", c.ID, c.FitScore, html.EscapeString(c.Title))
-		if c.Deadline != "" {
-			fmt.Fprintf(&b, " — ⏰%s (%d дн.)", c.Deadline, *c.DaysLeft)
+	section := func(title string, cs []opps.Card) {
+		if len(cs) == 0 {
+			return
 		}
-		if c.Status != "new" {
-			b.WriteString(" · " + statusUA[c.Status])
-		}
-		if c.Link != "" {
-			fmt.Fprintf(&b, ` — <a href="%s">link</a>`, html.EscapeString(c.Link))
+		b.WriteString("\n" + title + "\n")
+		for _, c := range cs {
+			b.WriteString(cardLine(c) + "\n")
 		}
 	}
-	return b.String()
+	section("💙 <b>В роботі</b>", mine)
+	section("🔥 <b>Під тебе</b>", hot)
+	section("👀 <b>Теж глянь</b>", maybe)
+	if weak > 0 {
+		fmt.Fprintf(&b, "\n<i>+ ще %d слабких</i>", weak)
+	}
+	if b.Len() == 0 {
+		return "Відкритих карток нема."
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// cardLine: "#9 Title (link) · до 27.11 (1 дн.)" — the title is the link, no "link" words.
+func cardLine(c opps.Card) string {
+	title := c.Title
+	if r := []rune(title); len(r) > 60 {
+		title = string(r[:57]) + "…"
+	}
+	title = html.EscapeString(title)
+	if c.Link != "" {
+		title = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(c.Link), title)
+	}
+	line := fmt.Sprintf("<b>#%d</b> %s", c.ID, title)
+	if c.Deadline != "" {
+		if t, err := time.Parse("2006-01-02", c.Deadline); err == nil {
+			line += " · до " + t.Format("02.01")
+			if *c.DaysLeft <= 3 {
+				line += fmt.Sprintf(" ⏰%d дн.", *c.DaysLeft)
+			}
+		}
+	}
+	if c.Status == "applying" {
+		line += " · подаюсь"
+	}
+	return line
 }
 
 func tgStats(ctx context.Context, svc *opps.Service) string {
