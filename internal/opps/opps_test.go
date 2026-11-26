@@ -252,3 +252,21 @@ func TestFreshInProgressLater(t *testing.T) {
 		t.Fatalf("later must bring the card back: %+v", f)
 	}
 }
+
+func TestRadarDayStartsAt8(t *testing.T) {
+	svc, _ := setup(t)
+	at := func(h int) { svc.Now = func() time.Time { return time.Date(2026, 11, 26, h, 0, 0, 0, time.Local) } }
+	at(1) // 01:00 belongs to 25.11
+	st, _ := svc.DigestStatus(ctx)
+	if st.RadarDay != "2026-11-25" || !st.Due {
+		t.Fatalf("01:00: %+v", st)
+	}
+	svc.DigestSent(ctx)
+	if st, _ := svc.DigestStatus(ctx); st.Due {
+		t.Fatal("sent at 01:00, must not be due again before 08:00")
+	}
+	at(14) // new radar day: due again
+	if st, _ := svc.DigestStatus(ctx); st.RadarDay != "2026-11-26" || !st.Due {
+		t.Fatalf("14:00: %+v", st)
+	}
+}

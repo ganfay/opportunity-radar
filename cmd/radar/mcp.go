@@ -197,6 +197,22 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 			}),
 		},
 		{
+			Name:        "digest_status",
+			Description: "Is today's digest still due? A radar day runs 08:00-08:00 local time. Call first; if due is false, stop.",
+			InputSchema: schema(map[string]any{}),
+			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {
+				return svc.DigestStatus(ctx)
+			}),
+		},
+		{
+			Name:        "digest_sent",
+			Description: "Call once, only after the digest was really delivered: marks the current radar day as done.",
+			InputSchema: schema(map[string]any{}),
+			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {
+				return svc.DigestSent(ctx)
+			}),
+		},
+		{
 			Name:        "radar_stats",
 			Description: "Radar metrics for the last N days: source health, funnel (found -> shown -> interested -> applied), AI errors, feedback. North Star = applied_this_month.",
 			InputSchema: schema(map[string]any{"days": integer("1-365, default 30")}),
