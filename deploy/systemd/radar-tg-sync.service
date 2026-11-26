@@ -1,0 +1,8 @@
+[Unit]
+Description=opportunity-radar: read Telegram replies (statuses, feedback)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/maks/Documents/opportunity-radar/radar tg sync
+TimeoutStartSec=120

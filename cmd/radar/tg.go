@@ -18,11 +18,13 @@ import (
 var statusUA = map[string]string{
 	"new": "нове", "seen": "бачив", "interested": "цікаво", "skipped": "пропуск",
 	"applying": "подаюсь", "applied": "подав", "accepted": "прийняли", "rejected": "відмова",
+	"later": "покажу ще раз у наступному дайджесті",
 }
 
 const tgHelp = `<b>Як відповідати</b> (кожен рядок окремо, можна кілька в одному повідомленні):
 #22 цікаво
-#9 подаю / #9 подав
+#9 подаю / #9 подав (або зареєструвався)
+#24 пізніше  <i>(покажу знову в наступному дайджесті)</i>
 #7 пропуск: треба 3 курс  <i>(причина обов'язкова)</i>
 #30 прийняли / #30 відмова
 #3 #23 пропуск: дубль
@@ -110,7 +112,13 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) st
 				out = append(out, fmt.Sprintf("⚠️ #%d: напиши причину — <code>#%d пропуск: чому</code> (це навчає радар)", id, id))
 				continue
 			}
-			if err := svc.SetStatus(ctx, id, a.Status, a.Reason); err != nil {
+			var err error
+			if a.Status == "later" {
+				err = svc.Later(ctx, id)
+			} else {
+				err = svc.SetStatus(ctx, id, a.Status, a.Reason)
+			}
+			if err != nil {
 				out = append(out, fmt.Sprintf("⚠️ #%d: %s", id, html.EscapeString(shortErr(err))))
 				continue
 			}
@@ -129,7 +137,8 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) st
 			continue
 		}
 		if n.OpportunityID != 0 {
-			out = append(out, fmt.Sprintf("📝 #%d: записав відгук", n.OpportunityID))
+			out = append(out, fmt.Sprintf("📝 #%d: записав відгук. Якщо вже подався — <code>#%d подав</code>, нагадати — <code>#%d пізніше</code>",
+				n.OpportunityID, n.OpportunityID, n.OpportunityID))
 		} else {
 			out = append(out, "📝 Записав відгук — ШІ врахує його в наступному дайджесті.")
 		}
@@ -151,7 +160,7 @@ func shortErr(err error) string {
 }
 
 func tgTop(ctx context.Context, svc *opps.Service) string {
-	cs, err := svc.Top(ctx, 15, 0)
+	cs, err := svc.Top(ctx, 15, 0, false)
 	if err != nil {
 		return "⚠️ " + html.EscapeString(err.Error())
 	}

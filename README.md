@@ -115,7 +115,12 @@ Replies are parsed by code, not AI: `#22 цікаво`, `#9 подав`, `#7 п�
 Only `TG_CHAT_ID` is accepted (the bot is public). The update offset is stored in `kv`, saved after each update.
 Telegram keeps updates for 24 h only: a laptop that is off longer loses replies (a VPS with a webhook fixes this).
 
-Timer: `~/.config/systemd/user/radar-tg-sync.{service,timer}` (`systemctl --user disable --now radar-tg-sync.timer` to stop).
+Timer: `deploy/systemd/` in this repo; install or restore with `./deploy/systemd/install.sh`
+(stop: `systemctl --user disable --now radar-tg-sync.timer`).
+
+The digest never repeats cards: it shows only **fresh** ones (never shown, untouched), plus **in progress**
+(interested/applying, every day until applied/skipped/expired) and deadline reminders. `#id пізніше` brings a card
+back once.
 
 New cards are also checked for duplicates by code (same normalized title or link); the AI must merge
 (`opportunity_id`) or confirm `not_duplicate`.

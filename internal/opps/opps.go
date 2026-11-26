@@ -637,13 +637,38 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 const openStatuses = `COALESCE(st.status, 'new') IN ('new', 'seen', 'interested')`
 
 // Top returns open cards with fit >= minFit: highest fit first, then the nearest deadline.
-// Nothing is hidden by default: the digest groups cards by fit instead of cutting them.
-func (s *Service) Top(ctx context.Context, n, minFit int) ([]Card, error) {
+// fresh = only cards the student has not acted on and that were never in a digest
+// (so the daily digest does not repeat itself).
+func (s *Service) Top(ctx context.Context, n, minFit int, fresh bool) ([]Card, error) {
 	if n <= 0 || n > 50 {
 		n = 10
 	}
-	return s.cards(ctx, `WHERE `+openStatuses+` AND (o.deadline IS NULL OR o.deadline >= ?) AND o.fit_score >= ?
+	where := `WHERE ` + openStatuses
+	if fresh {
+		where = `WHERE COALESCE(st.status, 'new') = 'new'
+			AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)`
+	}
+	return s.cards(ctx, where+` AND (o.deadline IS NULL OR o.deadline >= ?) AND o.fit_score >= ?
 		ORDER BY o.fit_score DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), minFit, n)
+}
+
+// InProgress returns open cards the student marked interested or applying:
+// they stay in every digest until applied/skipped or the deadline passes, so nothing is forgotten.
+func (s *Service) InProgress(ctx context.Context) ([]Card, error) {
+	return s.cards(ctx, `WHERE st.status IN ('interested', 'applying') AND (o.deadline IS NULL OR o.deadline >= ?)
+		ORDER BY o.deadline IS NULL, o.deadline, o.fit_score DESC`, s.today())
+}
+
+// Later makes a card come back in the next digest as if it were new.
+func (s *Service) Later(ctx context.Context, id int64) error {
+	if err := s.exists(ctx, id); err != nil {
+		return err
+	}
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM digest_shown WHERE opportunity_id = ?`, id); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'new', 'later', ?)`, id, s.stamp())
+	return err
 }
 
 // MarkShown records which cards went out in today's digest (metrics: shown -> interested -> applied).

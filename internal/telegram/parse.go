@@ -10,7 +10,7 @@ import (
 // Action is one "#id status [reason]" line.
 type Action struct {
 	IDs    []int64
-	Status string // opps status
+	Status string // opps status, or "later" (show again in the next digest)
 	Reason string
 }
 
@@ -32,6 +32,9 @@ var keywords = []struct{ word, status string }{
 	{"пропускаю", "skipped"}, {"пропуск", "skipped"}, {"skipped", "skipped"}, {"skip", "skipped"},
 	{"цікавить", "interested"}, {"цікаво", "interested"}, {"interested", "interested"}, {"+", "interested"},
 	{"подаюсь", "applying"}, {"подаюся", "applying"}, {"подаю", "applying"}, {"applying", "applying"},
+	{"зареєструвалася", "applied"}, {"зареєструвалась", "applied"}, {"зареєструвався", "applied"},
+	{"записалася", "applied"}, {"записалась", "applied"}, {"записався", "applied"},
+	{"пізніше", "later"}, {"нагадай", "later"}, {"later", "later"},
 	{"подала", "applied"}, {"подав", "applied"}, {"подано", "applied"}, {"applied", "applied"},
 	{"прийняли", "accepted"}, {"взяли", "accepted"}, {"accepted", "accepted"},
 	{"відмовили", "rejected"}, {"відмова", "rejected"}, {"rejected", "rejected"},

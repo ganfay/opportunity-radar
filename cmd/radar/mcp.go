@@ -36,7 +36,7 @@ Rules:
 - Set min_age when the item states an age limit (e.g. 18+). The server applies the age rule itself.
 - Write titles, summaries and reasons in Ukrainian.
 
-Digest: call top_for_me with n 30 and group the cards, do not cut them:
+Digest: in_progress first (one line each), then top_for_me with fresh_only true and n 30, grouped, not cut:
   fit >= 50 -> top section with summary and link; fit 20-49 -> "also check" section, one line each with link;
   below 20 -> only the number of such cards. Add due reminders from upcoming_deadlines.
   Cards the student marked interested/applying stay in the digest while open; skipped ones never come back.
@@ -56,8 +56,9 @@ type findArgs struct {
 	Limit int    `json:"limit"`
 }
 type topArgs struct {
-	N      int `json:"n"`
-	MinFit int `json:"min_fit"`
+	N         int  `json:"n"`
+	MinFit    int  `json:"min_fit"`
+	FreshOnly bool `json:"fresh_only"`
 }
 type shownArgs struct {
 	OpportunityIDs []int64 `json:"opportunity_ids"`
@@ -163,10 +164,18 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 		},
 		{
 			Name:        "top_for_me",
-			Description: "Open cards (status new/seen/interested, deadline not passed): highest fit, then nearest deadline. Nothing hidden unless min_fit is set.",
-			InputSchema: schema(map[string]any{"n": integer("1-50, default 10"), "min_fit": integer("default 0")}),
+			Description: "Open cards, highest fit first, then nearest deadline. fresh_only = never shown in a digest and untouched by the student (use it for the daily digest so cards do not repeat).",
+			InputSchema: schema(map[string]any{"n": integer("1-50, default 10"), "min_fit": integer("default 0"), "fresh_only": map[string]any{"type": "boolean"}}),
 			Handler: mcp.Typed(func(ctx context.Context, a topArgs) (any, error) {
-				return svc.Top(ctx, a.N, a.MinFit)
+				return svc.Top(ctx, a.N, a.MinFit, a.FreshOnly)
+			}),
+		},
+		{
+			Name:        "in_progress",
+			Description: "Cards the student marked interested/applying that are still open. Show them in every digest so he does not forget.",
+			InputSchema: schema(map[string]any{}),
+			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {
+				return svc.InProgress(ctx)
 			}),
 		},
 		{
@@ -258,7 +267,7 @@ func printTop(ctx context.Context, st *store.Store, n int) error {
 	if err != nil {
 		return err
 	}
-	cs, err := svc.Top(ctx, n, 0)
+	cs, err := svc.Top(ctx, n, 0, false)
 	if err != nil {
 		return err
 	}

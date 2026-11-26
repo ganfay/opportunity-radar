@@ -1,0 +1,10 @@
+[Unit]
+Description=opportunity-radar: Telegram replies every 15 minutes while the laptop is on
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

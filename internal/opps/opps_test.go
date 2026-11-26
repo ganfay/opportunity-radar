@@ -102,7 +102,7 @@ func TestSaveCreateUpdateAndTop(t *testing.T) {
 	if p.Remaining != 2 {
 		t.Fatalf("saved item must leave pending, remaining %d", p.Remaining)
 	}
-	top, err := svc.Top(ctx, 3, 0)
+	top, err := svc.Top(ctx, 3, 0, false)
 	if err != nil || len(top) != 1 || top[0].Title != "Go стажування v2" || top[0].Status != "new" || *top[0].DaysLeft != 24 {
 		t.Fatalf("top: %+v %v", top, err)
 	}
@@ -116,7 +116,7 @@ func TestSaveCreateUpdateAndTop(t *testing.T) {
 	if err := svc.SetStatus(ctx, r.OpportunityID, "skipped", "не Go"); err != nil {
 		t.Fatal(err)
 	}
-	if top, _ := svc.Top(ctx, 3, 0); len(top) != 0 {
+	if top, _ := svc.Top(ctx, 3, 0, false); len(top) != 0 {
 		t.Fatalf("skipped card still in top: %+v", top)
 	}
 }
@@ -132,7 +132,7 @@ func TestAgeRuleCapsFit(t *testing.T) {
 	if r.FitScore != AgeCap || len(r.Notes) != 1 {
 		t.Fatalf("age rule: %+v", r)
 	}
-	top, _ := svc.Top(ctx, 1, 0)
+	top, _ := svc.Top(ctx, 1, 0, false)
 	if !strings.Contains(strings.Join(top[0].Missing, ";"), "age 18+") {
 		t.Fatalf("missing = %v", top[0].Missing)
 	}
@@ -186,10 +186,10 @@ func TestPastDeadlineMinFitShownStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if top, _ := svc.Top(ctx, 10, 0); len(top) != 1 {
+	if top, _ := svc.Top(ctx, 10, 0, false); len(top) != 1 {
 		t.Fatal("min_fit 0 must show low-fit cards")
 	}
-	if top, _ := svc.Top(ctx, 10, 20); len(top) != 0 {
+	if top, _ := svc.Top(ctx, 10, 20, false); len(top) != 0 {
 		t.Fatal("min_fit 20 must hide fit 10")
 	}
 	if n, err := svc.MarkShown(ctx, []int64{r.OpportunityID, r.OpportunityID, 999}); err != nil || n != 1 {
@@ -227,5 +227,28 @@ func TestDuplicateCheckedByCode(t *testing.T) {
 	}
 	if fb, err := svc.RecentFeedback(ctx, 30); err != nil || len(fb) != 1 {
 		t.Fatalf("feedback: %+v %v", fb, err)
+	}
+}
+
+func TestFreshInProgressLater(t *testing.T) {
+	svc, items := setup(t)
+	a, _ := svc.Save(ctx, SaveInput{Sources: ref(items["Go intern"]), Title: "Картка А", Type: "job", FitScore: score(60), FitReasons: []string{"x"}})
+	b, _ := svc.Save(ctx, SaveInput{Sources: ref(items["Hackathon"]), Title: "Картка Б", Type: "event", FitScore: score(55), FitReasons: []string{"x"}})
+	if f, _ := svc.Top(ctx, 10, 0, true); len(f) != 2 {
+		t.Fatalf("fresh before digest: %d", len(f))
+	}
+	svc.MarkShown(ctx, []int64{a.OpportunityID, b.OpportunityID})
+	if f, _ := svc.Top(ctx, 10, 0, true); len(f) != 0 {
+		t.Fatalf("shown cards must not repeat: %d", len(f))
+	}
+	svc.SetStatus(ctx, a.OpportunityID, "interested", "")
+	if p, _ := svc.InProgress(ctx); len(p) != 1 || p[0].ID != a.OpportunityID {
+		t.Fatalf("in progress: %+v", p)
+	}
+	if err := svc.Later(ctx, b.OpportunityID); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := svc.Top(ctx, 10, 0, true); len(f) != 1 || f[0].ID != b.OpportunityID {
+		t.Fatalf("later must bring the card back: %+v", f)
 	}
 }

@@ -30,6 +30,9 @@ func TestParseCommandsAndNegation(t *testing.T) {
 	if p := Parse("#4 не цікаво, бо офлайн"); len(p.Actions) != 1 || p.Actions[0].Status != "skipped" || p.Actions[0].Reason != "бо офлайн" {
 		t.Fatalf("negation: %+v", p.Actions)
 	}
+	if p := Parse("#12 зареєструвався\n#13 пізніше"); p.Actions[0].Status != "applied" || p.Actions[1].Status != "later" {
+		t.Fatalf("registration/later: %+v", p.Actions)
+	}
 	if p := Parse("#11 пропуск"); p.Actions[0].Reason != "" {
 		t.Fatal("reason must be empty so sync can ask for it")
 	}
