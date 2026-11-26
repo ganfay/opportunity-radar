@@ -1,0 +1,118 @@
+// Package telegram is a tiny Bot API client (getUpdates + sendMessage) and a
+// parser for the student's replies to the digest ("#22 цікаво", "#7 пропуск: 3 курс").
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+	"unicode/utf8"
+
+	"github.com/ganfay/opportunity-radar/internal/secrets"
+)
+
+type Client struct {
+	BaseURL string // https://api.telegram.org
+	Token   secrets.Secret
+	HTTP    *http.Client
+}
+
+func New(token secrets.Secret) *Client {
+	return &Client{BaseURL: "https://api.telegram.org", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// call POSTs JSON. The token is part of the URL, so errors never include the URL.
+func (c *Client) call(ctx context.Context, method string, params, out any) error {
+	body, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/bot"+c.Token.Value()+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("telegram %s: build request failed", method)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("telegram %s: network error", method)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 10<<20))
+	if err != nil {
+		return fmt.Errorf("telegram %s: read body failed", method)
+	}
+	var r struct {
+		OK          bool            `json:"ok"`
+		Description string          `json:"description"`
+		Result      json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(data, &r); err != nil {
+		return fmt.Errorf("telegram %s: HTTP %d, not JSON", method, res.StatusCode)
+	}
+	if !r.OK {
+		return fmt.Errorf("telegram %s: %s", method, r.Description)
+	}
+	if out != nil {
+		return json.Unmarshal(r.Result, out)
+	}
+	return nil
+}
+
+type Message struct {
+	MessageID int64 `json:"message_id"`
+	Chat      struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+	Text string `json:"text"`
+}
+
+type Update struct {
+	UpdateID int64    `json:"update_id"`
+	Message  *Message `json:"message"`
+}
+
+// Updates returns new messages. Telegram keeps them for 24 hours only.
+func (c *Client) Updates(ctx context.Context, offset int64) ([]Update, error) {
+	var ups []Update
+	err := c.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 0, "allowed_updates": []string{"message"}}, &ups)
+	return ups, err
+}
+
+// Send sends HTML text (split into 4000-char parts), as a reply when replyTo != 0.
+func (c *Client) Send(ctx context.Context, chatID int64, html string, replyTo int64) error {
+	for i, part := range chunks(html, 4000) {
+		p := map[string]any{"chat_id": chatID, "text": part, "parse_mode": "HTML",
+			"link_preview_options": map[string]any{"is_disabled": true}}
+		if replyTo != 0 && i == 0 {
+			p["reply_parameters"] = map[string]any{"message_id": replyTo, "allow_sending_without_reply": true}
+		}
+		if err := c.call(ctx, "sendMessage", p, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func chunks(s string, max int) []string {
+	var out []string
+	for utf8.RuneCountInString(s) > max {
+		r := []rune(s)
+		cut := max
+		for i := max; i > max/2; i-- { // prefer a line break
+			if r[i] == '\n' {
+				cut = i
+				break
+			}
+		}
+		out = append(out, string(r[:cut]))
+		s = string(r[cut:])
+	}
+	return append(out, s)
+}

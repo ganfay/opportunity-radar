@@ -206,3 +206,26 @@ func TestPastDeadlineMinFitShownStats(t *testing.T) {
 		t.Fatalf("stats: %+v", st)
 	}
 }
+
+func TestDuplicateCheckedByCode(t *testing.T) {
+	svc, items := setup(t)
+	if _, err := svc.Save(ctx, SaveInput{Sources: ref(items["Go intern"]), Title: "PM Mission від RetroStyle Games", Type: "event",
+		FitScore: score(20), FitReasons: []string{"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	in := SaveInput{Sources: ref(items["Hackathon"]), Title: "PM mission від RetroStyle games!", Type: "event",
+		FitScore: score(20), FitReasons: []string{"x"}}
+	if got := problems(t, func() error { _, err := svc.Save(ctx, in); return err }()); !strings.Contains(got, "duplicate of opportunity") {
+		t.Fatalf("problems = %s", got)
+	}
+	in.NotDuplicate = true
+	if _, err := svc.Save(ctx, in); err != nil {
+		t.Fatalf("not_duplicate must allow it: %v", err)
+	}
+	if _, err := svc.AddFeedback(ctx, 0, "note", "менше хакатонів"); err != nil {
+		t.Fatal(err)
+	}
+	if fb, err := svc.RecentFeedback(ctx, 30); err != nil || len(fb) != 1 {
+		t.Fatalf("feedback: %+v %v", fb, err)
+	}
+}

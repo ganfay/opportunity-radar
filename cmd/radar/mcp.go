@@ -14,8 +14,9 @@ import (
 const instructions = `Opportunity radar for one KSE student: it turns raw posts (Slack, Notion) into opportunity cards.
 
 Normalizer workflow:
-1. Read the student's CURRENT goals and constraints from the second-brain-memory note main/start-here.
-   Use them only to score fit; never copy them into cards.
+1. Read the student's CURRENT goals and constraints from the second-brain-memory note main/start-here,
+   and his feedback from recent_feedback (it overrides your own guesses). Use both only to score fit;
+   never copy them into cards.
 2. Call pending_items. For every item decide:
    - a real opportunity (job, internship, grant, event, practice, course with a deadline...) -> save_opportunity;
      before creating, call find_opportunities to see if the same thing is already a card, and if so pass its opportunity_id;
@@ -38,6 +39,7 @@ Rules:
 Digest: call top_for_me with n 30 and group the cards, do not cut them:
   fit >= 50 -> top section with summary and link; fit 20-49 -> "also check" section, one line each with link;
   below 20 -> only the number of such cards. Add due reminders from upcoming_deadlines.
+  Cards the student marked interested/applying stay in the digest while open; skipped ones never come back.
   After sending: mark_shown with every card id in the message, mark_reminded for every reminder sent.
 Statuses and feedback from the student's chat: set_status, add_feedback.`
 
@@ -135,6 +137,8 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 				"fit_score":    integer("0-100 against the student's current goals"),
 				"fit_reasons":  strList("1-5 short reasons"),
 				"missing":      strList("0-5 things the student lacks"),
+				"not_duplicate": map[string]any{"type": "boolean",
+					"description": "only after the server said 'looks like a duplicate' and you checked it is a different opportunity"},
 			}, "sources", "title", "type", "fit_score", "fit_reasons"),
 			Handler: mcp.Typed(func(ctx context.Context, a opps.SaveInput) (any, error) {
 				return svc.Save(ctx, a)
@@ -172,6 +176,15 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 			Handler: mcp.Typed(func(ctx context.Context, a shownArgs) (any, error) {
 				n, err := svc.MarkShown(ctx, a.OpportunityIDs)
 				return map[string]int{"recorded": n}, err
+			}),
+		},
+		{
+			Name: "recent_feedback",
+			Description: "The student's own feedback from Telegram (free text, fit_wrong, missed...), newest first. " +
+				"Read it before scoring and adjust fit to it.",
+			InputSchema: schema(map[string]any{"days": integer("1-365, default 30")}),
+			Handler: mcp.Typed(func(ctx context.Context, a statsArgs) (any, error) {
+				return svc.RecentFeedback(ctx, a.Days)
 			}),
 		},
 		{

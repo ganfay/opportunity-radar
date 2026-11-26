@@ -11,7 +11,7 @@ North Star: real applications per month, not "how many found".
 - [x] MCP server `radar mcp`: tools for the AI normalizer, digest, statuses (validated by code)
 - [x] Registered in Antigravity (`~/.gemini/config/mcp_config.json`) + Automation `Opportunity Radar Daily`
   (`~/.gemini/config/sidecars/opportunity-radar-daily/`): collect → normalize → Telegram digest, once a day
-- [ ] Statuses from Telegram replies (`#id цікаво / подав`)
+- [x] Statuses and feedback from Telegram replies: `radar tg sync` (systemd user timer, every 15 min)
 - [x] Alerts delivered to Telegram (⚠️ section of the daily digest)
 
 ## Run
@@ -27,6 +27,7 @@ go build -o radar ./cmd/radar
 ./radar top -n 10          # best open opportunity cards
 ./radar stats -days 30     # metrics: sources alive? funnel useful? AI quality?
 ./radar mcp                # MCP server on stdio (for Antigravity)
+./radar tg sync            # read bot replies: #22 цікаво, #7 пропуск: причина, free text, /top, /stats
 ```
 
 DB: `~/.local/share/opportunity-radar/radar.db` (override with `-db` or `RADAR_DB`).
@@ -105,6 +106,19 @@ North Star: **applications this month**. Around it, three questions:
 
 Nothing is cut by fit: the digest shows fit ≥ 50 in detail, 20–49 as one line each, and only counts the rest
 ("better to read one extra card than miss a chance"). A deadline in the past is rejected by code (use `skip_item`).
+
+### Telegram replies (`radar tg sync`)
+
+Replies are parsed by code, not AI: `#22 цікаво`, `#9 подав`, `#7 пропуск: причина` (reason required),
+`#3 #23 пропуск: дубль`, `#30 any text` (feedback on a card), plain text (general feedback, read by the AI through
+`recent_feedback`), `/top`, `/stats`. The bot answers every message with ✅/⚠️, so a lost message is visible.
+Only `TG_CHAT_ID` is accepted (the bot is public). The update offset is stored in `kv`, saved after each update.
+Telegram keeps updates for 24 h only: a laptop that is off longer loses replies (a VPS with a webhook fixes this).
+
+Timer: `~/.config/systemd/user/radar-tg-sync.{service,timer}` (`systemctl --user disable --now radar-tg-sync.timer` to stop).
+
+New cards are also checked for duplicates by code (same normalized title or link); the AI must merge
+(`opportunity_id`) or confirm `not_duplicate`.
 
 ### Secrets
 

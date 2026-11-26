@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -246,6 +247,8 @@ type SaveInput struct {
 	FitScore      *int        `json:"fit_score"`
 	FitReasons    []string    `json:"fit_reasons"`
 	Missing       []string    `json:"missing,omitempty"`
+	// NotDuplicate confirms a new card although a similar one exists.
+	NotDuplicate bool `json:"not_duplicate,omitempty"`
 }
 
 type SaveResult struct {
@@ -413,6 +416,15 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 			p = append(p, fmt.Sprintf("opportunity_id %d does not exist", target))
 		}
 	}
+	if target == 0 && !in.NotDuplicate {
+		dup, err := s.findDuplicate(ctx, tx, in.Title, in.Link)
+		if err != nil {
+			return res, err
+		}
+		if dup != "" {
+			p = append(p, dup)
+		}
+	}
 	if in.Link != "" && !slices.ContainsFunc(haystack, func(h string) bool { return strings.Contains(h, in.Link) }) {
 		p = append(p, "link: copy it from the source item (its url, text or meta links); never build or guess links")
 	}
@@ -475,6 +487,72 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	}
 	res.OpportunityID, res.FitScore = target, fit
 	return res, nil
+}
+
+// normTitle keeps letters and digits only, lowercased: "PM Mission від RetroStyle!" -> "pmmissionвідretrostyle".
+func normTitle(t string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(t) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// findDuplicate looks for an existing card with the same title or link. Code-enforced,
+// because the AI does not always call find_opportunities.
+func (s *Service) findDuplicate(ctx context.Context, tx *sql.Tx, title, link string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, title, COALESCE(link, '') FROM opportunities`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	want := normTitle(title)
+	for rows.Next() {
+		var id int64
+		var t, l string
+		if err := rows.Scan(&id, &t, &l); err != nil {
+			return "", err
+		}
+		if normTitle(t) == want || (link != "" && l == link) {
+			return fmt.Sprintf("looks like a duplicate of opportunity %d (%q): pass opportunity_id %d to merge the sources; "+
+				"if it is really a different opportunity, call again with not_duplicate true", id, t, id), nil
+		}
+	}
+	return "", rows.Err()
+}
+
+type FeedbackItem struct {
+	OpportunityID int64  `json:"opportunity_id,omitempty"`
+	Title         string `json:"card_title,omitempty"`
+	Kind          string `json:"kind"`
+	Text          string `json:"text"`
+	CreatedAt     string `json:"created_at"`
+}
+
+// RecentFeedback returns the student's feedback, newest first (the AI uses it to score better).
+func (s *Service) RecentFeedback(ctx context.Context, days int) ([]FeedbackItem, error) {
+	if days <= 0 || days > 365 {
+		days = 30
+	}
+	since := s.now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
+	rows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(f.opportunity_id, 0), COALESCE(o.title, ''), f.kind, f.text, f.created_at
+		FROM feedback f LEFT JOIN opportunities o ON o.id = f.opportunity_id
+		WHERE f.created_at >= ? ORDER BY f.id DESC LIMIT 100`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FeedbackItem{}
+	for rows.Next() {
+		var f FeedbackItem
+		if err := rows.Scan(&f.OpportunityID, &f.Title, &f.Kind, &f.Text, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // ageRule: if the user is too young on the deadline (or the deadline is unknown), say so.
