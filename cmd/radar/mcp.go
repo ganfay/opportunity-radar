@@ -198,7 +198,7 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 		},
 		{
 			Name:        "digest_status",
-			Description: "Is today's digest still due? A radar day runs 08:00-08:00 local time. Call first; if due is false, stop.",
+			Description: "Is the digest for the current slot due? slot = morning (08:00-18:00, full digest) or evening (18:00-08:00, short: only new). Call first; if due is false, stop.",
 			InputSchema: schema(map[string]any{}),
 			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {
 				return svc.DigestStatus(ctx)
@@ -206,7 +206,7 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 		},
 		{
 			Name:        "digest_sent",
-			Description: "Call once, only after the digest was really delivered: marks the current radar day as done.",
+			Description: "Call once after the digest was delivered (or, in the evening, when there was nothing new to send): closes the current slot.",
 			InputSchema: schema(map[string]any{}),
 			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {
 				return svc.DigestSent(ctx)

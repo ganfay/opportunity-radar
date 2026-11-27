@@ -750,6 +750,13 @@ func (s *Service) Upcoming(ctx context.Context, days int) ([]Card, error) {
 	return cs, rows.Err()
 }
 
+// Title returns a card title ("" if missing).
+func (s *Service) Title(ctx context.Context, id int64) string {
+	var t string
+	_ = s.DB.QueryRowContext(ctx, `SELECT title FROM opportunities WHERE id = ?`, id).Scan(&t)
+	return t
+}
+
 func (s *Service) exists(ctx context.Context, id int64) error {
 	var n int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM opportunities WHERE id = ?`, id).Scan(&n); err != nil {

@@ -76,7 +76,11 @@ func tgSync(ctx context.Context, st *store.Store) error {
 			if m.Chat.ID != chatID {
 				ignored++
 			} else {
-				reply, a := handleMessage(ctx, svc, telegram.Parse(m.Text))
+				parsed := telegram.Parse(m.Text)
+				reply, a := handleMessage(ctx, svc, parsed)
+				if parsed.Command == "" { // quote what this answer is about
+					reply = "<blockquote>" + html.EscapeString(clip(m.Text, 300)) + "</blockquote>\n" + reply
+				}
 				replies = append(replies, reply)
 				applied = applied || a
 				handled++
@@ -134,7 +138,7 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 				out = append(out, fmt.Sprintf("⚠️ #%d: %s", id, html.EscapeString(shortErr(err))))
 				continue
 			}
-			line := fmt.Sprintf("✅ #%d → %s", id, statusUA[a.Status])
+			line := fmt.Sprintf("✅ %s → %s", cardRef(ctx, svc, id), statusUA[a.Status])
 			if a.Reason != "" {
 				line += " (" + html.EscapeString(a.Reason) + ")"
 			}
@@ -149,8 +153,8 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 			continue
 		}
 		if n.OpportunityID != 0 {
-			out = append(out, fmt.Sprintf("📝 #%d: відгук записав (подався? <code>#%d подав</code> · нагадати: <code>#%d пізніше</code>)",
-				n.OpportunityID, n.OpportunityID, n.OpportunityID))
+			out = append(out, fmt.Sprintf("📝 %s: відгук записав (подався? <code>#%d подав</code> · нагадати: <code>#%d пізніше</code>)",
+				cardRef(ctx, svc, n.OpportunityID), n.OpportunityID, n.OpportunityID))
 		} else {
 			out = append(out, "📝 Відгук записав, врахую в наступному дайджесті.")
 		}
@@ -159,6 +163,22 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 		return tgHelp, false
 	}
 	return strings.Join(out, "\n"), appliedNow
+}
+
+// cardRef: "<b>#22</b> Зустріч «Чому AI-агенти…»", so the reply says which card it was.
+func cardRef(ctx context.Context, svc *opps.Service, id int64) string {
+	ref := fmt.Sprintf("<b>#%d</b>", id)
+	if t := svc.Title(ctx, id); t != "" {
+		ref += " " + html.EscapeString(clip(t, 50))
+	}
+	return ref
+}
+
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
 }
 
 func shortErr(err error) string {
