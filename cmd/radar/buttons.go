@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ganfay/opportunity-radar/internal/google"
 	"github.com/ganfay/opportunity-radar/internal/opps"
+	"github.com/ganfay/opportunity-radar/internal/store"
 	"github.com/ganfay/opportunity-radar/internal/telegram"
 )
 
@@ -76,6 +78,48 @@ func cardView(c opps.Card, note string) string {
 	return b.String()
 }
 
+// toCalendar puts the card's deadline into the KSE calendar once; returns a line for the card.
+func (b *bot) toCalendar(ctx context.Context, id int64) string {
+	if b.gcal == nil {
+		return ""
+	}
+	if b.svc.CalendarEvent(ctx, id) != "" {
+		return "\n📅 вже в календарі"
+	}
+	c, err := b.card(ctx, id)
+	if err != nil || c.Deadline == "" {
+		return ""
+	}
+	desc := c.Summary
+	if c.Link != "" {
+		desc += "\n\n" + c.Link
+	}
+	desc += fmt.Sprintf("\n\nOpportunity Radar #%d", c.ID)
+	ev, err := b.gcal.AddDeadline(ctx, google.Deadline{Title: "⏰ Дедлайн: " + c.Title, Date: c.Deadline, Description: desc})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tg: calendar:", err)
+		return "\n⚠️ календар: " + html.EscapeString(clip(err.Error(), 100))
+	}
+	if err := b.svc.SetCalendarEvent(ctx, id, ev); err != nil {
+		return ""
+	}
+	return "\n📅 дедлайн " + dayDate(c.Deadline) + " — у календарі"
+}
+
+// fromCalendar removes the card's deadline event (the student said "Ні").
+func (b *bot) fromCalendar(ctx context.Context, id int64) string {
+	ev := b.svc.CalendarEvent(ctx, id)
+	if b.gcal == nil || ev == "" {
+		return ""
+	}
+	if err := b.gcal.DeleteEvent(ctx, ev); err != nil {
+		fmt.Fprintln(os.Stderr, "tg: calendar:", err)
+		return ""
+	}
+	_ = b.svc.SetCalendarEvent(ctx, id, "")
+	return "\n📅 прибрав з календаря"
+}
+
 func (b *bot) card(ctx context.Context, id int64) (opps.Card, error) {
 	cs, err := b.svc.Cards(ctx, id)
 	if err != nil {
@@ -135,7 +179,7 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		if err := b.svc.SetStatus(ctx, id, "applying", ""); err != nil {
 			return "", err
 		}
-		return "✅ подаюсь", edit("✅ <b>Так</b> → подаюсь. Подав? Напиши <code>#"+parts[1]+" подав</code>", nil)
+		return "✅ подаюсь", edit("✅ <b>Так</b> → подаюсь. Подав? Напиши <code>#"+parts[1]+" подав</code>"+b.toCalendar(ctx, id), nil)
 	case "m":
 		if err := b.svc.SetStatus(ctx, id, "interested", ""); err != nil {
 			return "", err
@@ -144,7 +188,7 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		if err != nil {
 			return "", err
 		}
-		return "🤔 нагадаю " + humanDate(on), edit("🤔 <b>Може</b> → нагадаю <b>"+humanDate(on)+"</b>", nil)
+		return "🤔 нагадаю " + humanDate(on), edit("🤔 <b>Може</b> → нагадаю <b>"+humanDate(on)+"</b>"+b.toCalendar(ctx, id), nil)
 	case "t":
 		on, err := b.svc.Remind(ctx, id, "")
 		if err != nil {
@@ -181,7 +225,21 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		if err := b.svc.SetStatus(ctx, id, "skipped", reason); err != nil {
 			return "", err
 		}
-		return "❌ пропуск", edit("❌ <b>Ні</b> — "+reason, nil)
+		return "❌ пропуск", edit("❌ <b>Ні</b> — "+reason+b.fromCalendar(ctx, id), nil)
 	}
 	return "", fmt.Errorf("невідома кнопка")
+}
+
+// tgCard sends one card with its buttons (manual use and tests).
+func tgCard(ctx context.Context, st *store.Store, id int64) error {
+	b, err := newBot(st)
+	if err != nil {
+		return err
+	}
+	c, err := b.card(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = b.tg.SendKB(ctx, b.chatID, cardView(c, ""), cardButtons(c), false)
+	return err
 }

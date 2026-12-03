@@ -888,3 +888,16 @@ func (s *Service) AddFeedback(ctx context.Context, id int64, kind, text string) 
 func (s *Service) Cards(ctx context.Context, id int64) ([]Card, error) {
 	return s.cards(ctx, `WHERE o.id = ?`, id)
 }
+
+// CalendarEvent returns the card's calendar event id ("" = none).
+func (s *Service) CalendarEvent(ctx context.Context, id int64) string {
+	var ev sql.NullString
+	_ = s.DB.QueryRowContext(ctx, `SELECT calendar_event_id FROM opportunities WHERE id = ?`, id).Scan(&ev)
+	return ev.String
+}
+
+// SetCalendarEvent stores (or clears, with "") the card's calendar event id.
+func (s *Service) SetCalendarEvent(ctx context.Context, id int64, eventID string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE opportunities SET calendar_event_id = ? WHERE id = ?`, null(eventID), id)
+	return err
+}

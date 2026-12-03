@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -58,7 +59,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview | digest send [-note-file F] | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
@@ -296,6 +297,13 @@ func run(args []string) error {
 	case "tg":
 		if fs.Arg(1) == "serve" {
 			return tgServe(ctx, st)
+		}
+		if fs.Arg(1) == "card" { // radar tg card ID: send one card with its buttons
+			id, err := strconv.ParseInt(fs.Arg(2), 10, 64)
+			if err != nil {
+				return usage()
+			}
+			return tgCard(ctx, st, id)
 		}
 		if fs.Arg(1) == "preview" { // test of variant A: radar tg preview ["AI note"]
 			return tgPreview(ctx, st, strings.Join(fs.Args()[2:], " "))

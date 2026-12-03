@@ -229,13 +229,29 @@ func (c *Client) token(ctx context.Context) (string, error) {
 
 // Get calls a Google API and decodes JSON. Errors never contain the token.
 func (c *Client) Get(ctx context.Context, rawURL string, out any) error {
+	return c.Do(ctx, http.MethodGet, rawURL, nil, out)
+}
+
+// Do sends an API request with an optional JSON body; out may be nil.
+func (c *Client) Do(ctx context.Context, method, rawURL string, in, out any) error {
 	tok, err := c.token(ctx)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	var body io.Reader
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = strings.NewReader(string(data))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	res, err := c.HTTP.Do(req)
@@ -243,9 +259,12 @@ func (c *Client) Get(ctx context.Context, rawURL string, out any) error {
 		return fmt.Errorf("google api: network error")
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
+	data, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
 	if err != nil {
 		return err
+	}
+	if res.StatusCode == http.StatusNoContent || (method == http.MethodDelete && res.StatusCode == http.StatusGone) {
+		return nil
 	}
 	if res.StatusCode != http.StatusOK {
 		var e struct {
@@ -253,8 +272,11 @@ func (c *Client) Get(ctx context.Context, rawURL string, out any) error {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		_ = json.Unmarshal(body, &e)
+		_ = json.Unmarshal(data, &e)
 		return fmt.Errorf("google api: HTTP %d %s", res.StatusCode, e.Error.Message)
 	}
-	return json.Unmarshal(body, out)
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(data, out)
 }

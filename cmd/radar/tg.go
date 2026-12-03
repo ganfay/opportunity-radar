@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"html"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ganfay/opportunity-radar/internal/google"
 	"github.com/ganfay/opportunity-radar/internal/opps"
 	"github.com/ganfay/opportunity-radar/internal/secrets"
 	"github.com/ganfay/opportunity-radar/internal/store"
@@ -46,6 +48,7 @@ type bot struct {
 	svc    *opps.Service
 	tg     *telegram.Client
 	chatID int64
+	gcal   *google.Client // nil = KSE account not connected: no calendar
 }
 
 func newBot(st *store.Store) (*bot, error) {
@@ -69,7 +72,11 @@ func newBot(st *store.Store) (*bot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &bot{st: st, svc: svc, tg: telegram.New(tok), chatID: chatID}, nil
+	b := &bot{st: st, svc: svc, tg: telegram.New(tok), chatID: chatID}
+	if g, err := google.New(filepath.Dir(secrets.DefaultPath())); err == nil && g.LoggedIn() {
+		b.gcal = g
+	}
+	return b, nil
 }
 
 func (b *bot) offset(ctx context.Context) (int64, error) {
