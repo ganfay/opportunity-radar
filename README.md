@@ -11,7 +11,9 @@ North Star: real applications per month, not "how many found".
 - [x] MCP server `radar mcp`: tools for the AI normalizer, digest, statuses (validated by code)
 - [x] Registered in Antigravity (`~/.gemini/config/mcp_config.json`) + Automation `Opportunity Radar Daily` (morning 08:00-18:00 full, evening 18:00-08:00 only new or nothing; gate in code: `digest_status` / `digest_sent`)
   (`~/.gemini/config/sidecars/opportunity-radar-daily/`): collect → normalize → Telegram digest, once a day
-- [x] Statuses and feedback from Telegram replies: `radar tg sync` (systemd user timer, every 15 min)
+- [x] Statuses and feedback from Telegram replies: `radar tg serve` (systemd user service, long polling: answers in seconds)
+- [x] Real reminders in code: `#29 нагадай` (3 days before the deadline, or `нагадай 10.12 / завтра / через 2 дні`)
+- [x] Fit rules in code: hackathons +15, cards below 15 hidden at once, `#19 вік ок` lifts the age cap, fuzzy duplicate check
 - [x] Alerts delivered to Telegram (⚠️ section of the daily digest)
 
 ## Run
@@ -27,7 +29,8 @@ go build -o radar ./cmd/radar
 ./radar top -n 10          # best open opportunity cards
 ./radar stats -days 30     # metrics: sources alive? funnel useful? AI quality?
 ./radar mcp                # MCP server on stdio (for Antigravity)
-./radar tg sync            # read bot replies: #22 цікаво, #7 пропуск: причина, free text, /top, /stats
+./radar tg sync            # read bot replies once: #22 цікаво, #7 пропуск: причина, #29 нагадай, free text, /top, /stats
+./radar tg serve           # the same, always on (deploy/systemd/install.sh); never run both at once
 ```
 
 DB: `~/.local/share/opportunity-radar/radar.db` (override with `-db` or `RADAR_DB`).

@@ -1,0 +1,12 @@
+[Unit]
+Description=opportunity-radar: Telegram bot (answers in seconds, sends reminders)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/home/maks/Documents/opportunity-radar/radar tg serve
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -15,6 +15,9 @@ import (
 	"github.com/ganfay/opportunity-radar/internal/secrets"
 )
 
+// PollTimeout is how long one getUpdates call waits for a message (long polling).
+const PollTimeout = 50 * time.Second
+
 type Client struct {
 	BaseURL string // https://api.telegram.org
 	Token   secrets.Secret
@@ -22,7 +25,7 @@ type Client struct {
 }
 
 func New(token secrets.Secret) *Client {
-	return &Client{BaseURL: "https://api.telegram.org", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{BaseURL: "https://api.telegram.org", Token: token, HTTP: &http.Client{Timeout: PollTimeout + 30*time.Second}}
 }
 
 // call POSTs JSON. The token is part of the URL, so errors never include the URL.
@@ -79,9 +82,10 @@ type Update struct {
 }
 
 // Updates returns new messages. Telegram keeps them for 24 hours only.
-func (c *Client) Updates(ctx context.Context, offset int64) ([]Update, error) {
+// wait > 0 = long polling: Telegram holds the request until a message comes or wait passes.
+func (c *Client) Updates(ctx context.Context, offset int64, wait time.Duration) ([]Update, error) {
 	var ups []Update
-	err := c.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 0, "allowed_updates": []string{"message"}}, &ups)
+	err := c.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": int(wait.Seconds()), "allowed_updates": []string{"message"}}, &ups)
 	return ups, err
 }
 

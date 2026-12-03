@@ -21,10 +21,15 @@ var statusUA = map[string]string{
 	"later": "покажу ще раз у наступному дайджесті",
 }
 
+// reminderHours: reminders go out only in this local time window.
+const reminderFrom, reminderTo = 9, 22
+
 const tgHelp = `<b>Як відповідати</b> (кожен рядок окремо, можна кілька в одному повідомленні):
 #22 цікаво
-#9 подаю / #9 подав (або зареєструвався)
+#9 подаю (або зареєструюсь) / #9 подав (або зареєструвався, їду)
 #24 пізніше  <i>(покажу знову в наступному дайджесті)</i>
+#29 нагадай  <i>(за 3 дні до дедлайну; або: нагадай 10.12 / завтра / через 2 дні)</i>
+#19 вік ок  <i>(обмеження за віком мене не стосується)</i>
 #7 пропуск: треба 3 курс  <i>(причина обов'язкова)</i>
 #30 прийняли / #30 відмова
 #3 #23 пропуск: дубль
@@ -34,56 +39,90 @@ const tgHelp = `<b>Як відповідати</b> (кожен рядок окр
 /top — найкращі відкриті картки
 /stats — метрики за 30 днів`
 
-// tgSync reads new messages from the bot, applies statuses/feedback and replies.
-// Only messages from TG_CHAT_ID are accepted: the bot is public, anyone can write to it.
-func tgSync(ctx context.Context, st *store.Store) error {
+// bot is the Telegram side of the radar. Only messages from TG_CHAT_ID are
+// accepted: the bot is public, anyone can write to it.
+type bot struct {
+	st     *store.Store
+	svc    *opps.Service
+	tg     *telegram.Client
+	chatID int64
+}
+
+func newBot(st *store.Store) (*bot, error) {
 	sec, err := secrets.Load(secrets.DefaultPath())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tok, err := sec.Get("TG_BOT_TOKEN")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	chatSecret, err := sec.Get("TG_CHAT_ID")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	chatID, err := strconv.ParseInt(chatSecret.Value(), 10, 64)
 	if err != nil {
-		return fmt.Errorf("TG_CHAT_ID must be a number")
+		return nil, fmt.Errorf("TG_CHAT_ID must be a number")
 	}
 	svc, err := newService(st)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	tg := telegram.New(tok)
+	return &bot{st: st, svc: svc, tg: telegram.New(tok), chatID: chatID}, nil
+}
 
-	last, err := st.GetKV(ctx, "tg_offset")
+func (b *bot) offset(ctx context.Context) (int64, error) {
+	last, err := b.st.GetKV(ctx, "tg_offset")
+	if err != nil {
+		return 0, err
+	}
+	n, _ := strconv.ParseInt(last, 10, 64)
+	return n, nil
+}
+
+// reply handles one message. ok = false when it was not from the owner's chat.
+func (b *bot) reply(ctx context.Context, m *telegram.Message, quote bool) (text string, applied, ok bool) {
+	if m == nil || m.Text == "" || m.Chat.ID != b.chatID {
+		return "", false, false
+	}
+	parsed := telegram.Parse(m.Text)
+	text, applied = handleMessage(ctx, b.svc, parsed)
+	if quote && parsed.Command == "" { // quote what this answer is about
+		text = "<blockquote>" + html.EscapeString(clip(m.Text, 300)) + "</blockquote>\n" + text
+	}
+	if applied {
+		if s, err := b.svc.Stats(ctx, 30); err == nil {
+			text += fmt.Sprintf("\n🚀 Заявок цього місяця: <b>%d</b>", s.AppliedThisMonth)
+		}
+	}
+	return text, applied, true
+}
+
+// tgSync is the one-shot mode (cron/timer): read what came since the last run,
+// answer in one silent message, send due reminders.
+func tgSync(ctx context.Context, st *store.Store) error {
+	b, err := newBot(st)
 	if err != nil {
 		return err
 	}
-	offset, _ := strconv.ParseInt(last, 10, 64)
-	ups, err := tg.Updates(ctx, offset+1)
+	offset, err := b.offset(ctx)
+	if err != nil {
+		return err
+	}
+	ups, err := b.tg.Updates(ctx, offset+1, 0)
 	if err != nil {
 		return err
 	}
 	handled, ignored := 0, 0
 	var replies []string
-	applied := false
 	for _, u := range ups {
-		if m := u.Message; m != nil && m.Text != "" {
-			if m.Chat.ID != chatID {
-				ignored++
-			} else {
-				parsed := telegram.Parse(m.Text)
-				reply, a := handleMessage(ctx, svc, parsed)
-				if parsed.Command == "" { // quote what this answer is about
-					reply = "<blockquote>" + html.EscapeString(clip(m.Text, 300)) + "</blockquote>\n" + reply
-				}
-				replies = append(replies, reply)
-				applied = applied || a
+		if u.Message != nil && u.Message.Text != "" {
+			if text, _, ok := b.reply(ctx, u.Message, true); ok {
+				replies = append(replies, text)
 				handled++
+			} else {
+				ignored++
 			}
 		}
 		// Saved after each update: a crash never applies the same message twice.
@@ -91,20 +130,104 @@ func tgSync(ctx context.Context, st *store.Store) error {
 			return err
 		}
 	}
-	// One silent message per sync, not one loud reply per message.
 	if len(replies) > 0 {
-		if applied {
-			if s, err := svc.Stats(ctx, 30); err == nil {
-				replies = append(replies, fmt.Sprintf("🚀 Заявок цього місяця: <b>%d</b>", s.AppliedThisMonth))
-			}
-		}
-		if err := tg.Send(ctx, chatID, strings.Join(replies, "\n\n"), 0, true); err != nil {
+		if err := b.tg.Send(ctx, b.chatID, strings.Join(replies, "\n\n"), 0, true); err != nil {
 			fmt.Fprintln(os.Stderr, "tg: reply failed:", err)
 		}
 	}
 	if len(ups) > 0 {
 		fmt.Printf("tg: %d messages handled, %d from other chats ignored\n", handled, ignored)
 	}
+	return b.sendReminders(ctx)
+}
+
+// tgServe is the always-on mode (systemd service): long polling, so every
+// message is answered within seconds, and reminders are checked every few minutes.
+// Only one getUpdates reader may run: do not keep the old radar-tg-sync timer on.
+func tgServe(ctx context.Context, st *store.Store) error {
+	b, err := newBot(st)
+	if err != nil {
+		return err
+	}
+	offset, err := b.offset(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println("tg serve: listening")
+	backoff := 5 * time.Second
+	var lastReminders time.Time
+	for ctx.Err() == nil {
+		if time.Since(lastReminders) >= 5*time.Minute {
+			if err := b.sendReminders(ctx); err != nil {
+				fmt.Fprintln(os.Stderr, "tg: reminders:", err)
+			}
+			lastReminders = time.Now()
+		}
+		ups, err := b.tg.Updates(ctx, offset+1, telegram.PollTimeout)
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			// Laptop asleep, no network, Telegram 5xx: wait and try again, never crash-loop.
+			fmt.Fprintf(os.Stderr, "tg: %v (retry in %s)\n", err, backoff)
+			select {
+			case <-ctx.Done():
+			case <-time.After(backoff):
+			}
+			backoff = min(backoff*2, 5*time.Minute)
+			continue
+		}
+		backoff = 5 * time.Second
+		for _, u := range ups {
+			if text, _, ok := b.reply(ctx, u.Message, false); ok {
+				if err := b.tg.Send(ctx, b.chatID, text, u.Message.MessageID, true); err != nil {
+					fmt.Fprintln(os.Stderr, "tg: reply failed:", err)
+				}
+			}
+			offset = u.UpdateID
+			if err := st.SetKV(ctx, "tg_offset", strconv.FormatInt(offset, 10)); err != nil {
+				return err
+			}
+		}
+	}
+	fmt.Println("tg serve: stopped")
+	return nil
+}
+
+// sendReminders sends due reminders in one loud message (inside reminderHours).
+// A reminder is closed only after Telegram accepted the message.
+func (b *bot) sendReminders(ctx context.Context) error {
+	if h := time.Now().Hour(); h < reminderFrom || h >= reminderTo {
+		return nil
+	}
+	due, err := b.svc.DueReminders(ctx)
+	if err != nil || len(due) == 0 {
+		return err
+	}
+	var sb strings.Builder
+	sb.WriteString("⏰ <b>Нагадування</b>\n")
+	for _, d := range due {
+		c := d.Card
+		sb.WriteString("\n" + cardLine(c))
+		if c.DaysLeft != nil {
+			switch left := *c.DaysLeft; {
+			case left == 0:
+				sb.WriteString(" — <b>дедлайн сьогодні</b>")
+			case left > 3:
+				fmt.Fprintf(&sb, " (%d дн.)", left)
+			}
+		}
+		fmt.Fprintf(&sb, "\n<code>#%d подав</code> · <code>#%d нагадай завтра</code> · <code>#%d пропуск: …</code>\n", c.ID, c.ID, c.ID)
+	}
+	if err := b.tg.Send(ctx, b.chatID, strings.TrimSpace(sb.String()), 0, false); err != nil {
+		return err
+	}
+	for _, d := range due {
+		if err := b.svc.MarkReminderSent(ctx, d.ReminderID); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("tg: %d reminders sent\n", len(due))
 	return nil
 }
 
@@ -129,9 +252,26 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 				continue
 			}
 			var err error
-			if a.Status == "later" {
+			switch a.Status {
+			case "later":
 				err = svc.Later(ctx, id)
-			} else {
+			case "remind":
+				var on string
+				if on, err = svc.Remind(ctx, id, a.Reason); err == nil {
+					out = append(out, fmt.Sprintf("⏰ %s → нагадаю %s", cardRef(ctx, svc, id), humanDate(on)))
+					continue
+				}
+			case "age_ok":
+				var restored bool
+				if restored, err = svc.AgeOK(ctx, id); err == nil {
+					msg := "вік більше не знижує оцінку"
+					if !restored {
+						msg += ", ШІ перерахує картку в наступному дайджесті"
+					}
+					out = append(out, fmt.Sprintf("✅ %s → %s", cardRef(ctx, svc, id), msg))
+					continue
+				}
+			default:
 				err = svc.SetStatus(ctx, id, a.Status, a.Reason)
 			}
 			if err != nil {
@@ -153,8 +293,11 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 			continue
 		}
 		if n.OpportunityID != 0 {
-			out = append(out, fmt.Sprintf("📝 %s: відгук записав (подався? <code>#%d подав</code> · нагадати: <code>#%d пізніше</code>)",
-				cardRef(ctx, svc, n.OpportunityID), n.OpportunityID, n.OpportunityID))
+			line := fmt.Sprintf("📝 %s: відгук записав", cardRef(ctx, svc, n.OpportunityID))
+			if on := svc.PendingReminder(ctx, n.OpportunityID); on == "" {
+				line += fmt.Sprintf(" (подався? <code>#%d подав</code> · нагадати: <code>#%d нагадай</code>)", n.OpportunityID, n.OpportunityID)
+			}
+			out = append(out, line)
 		} else {
 			out = append(out, "📝 Відгук записав, врахую в наступному дайджесті.")
 		}
@@ -278,4 +421,24 @@ func tgStats(ctx context.Context, svc *opps.Service) string {
 	}
 	fmt.Fprintf(&b, "Черга ШІ: %d, помилок ШІ: %d", s.Backlog, s.ToolErrors)
 	return b.String()
+}
+
+var monthsUA = [...]string{"січ", "лют", "бер", "квіт", "трав", "черв", "лип", "серп", "вер", "жовт", "лист", "груд"}
+
+// humanDate: "2026-12-09" -> "9 груд (чт)", "сьогодні" or "завтра", so a reminder date is never misread.
+func humanDate(d string) string {
+	t, err := time.ParseInLocation("2006-01-02", d, time.Local)
+	if err != nil {
+		return d
+	}
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	switch int(t.Sub(today).Hours() / 24) {
+	case 0:
+		return "сьогодні"
+	case 1:
+		return "завтра"
+	}
+	days := [...]string{"нд", "пн", "вт", "ср", "чт", "пт", "сб"}
+	return fmt.Sprintf("%d %s (%s)", t.Day(), monthsUA[t.Month()-1], days[t.Weekday()])
 }

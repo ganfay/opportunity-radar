@@ -129,7 +129,7 @@ func TestAgeRuleCapsFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.FitScore != AgeCap || len(r.Notes) != 1 {
+	if r.FitScore != AgeCap || len(r.Notes) != 2 { // hackathon boost, then the age cap
 		t.Fatalf("age rule: %+v", r)
 	}
 	top, _ := svc.Top(ctx, 1, 0, false)
@@ -182,7 +182,7 @@ func TestPastDeadlineMinFitShownStats(t *testing.T) {
 	if !strings.Contains(problems(t, err), "skip_item") {
 		t.Fatalf("past deadline must point to skip_item: %v", err)
 	}
-	r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Низький fit", Type: "job", FitScore: score(10), FitReasons: []string{"x"}})
+	r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Низький fit", Type: "job", FitScore: score(16), FitReasons: []string{"x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestPastDeadlineMinFitShownStats(t *testing.T) {
 		t.Fatal("min_fit 0 must show low-fit cards")
 	}
 	if top, _ := svc.Top(ctx, 10, 20, false); len(top) != 0 {
-		t.Fatal("min_fit 20 must hide fit 10")
+		t.Fatal("min_fit 20 must hide fit 16")
 	}
 	if n, err := svc.MarkShown(ctx, []int64{r.OpportunityID, r.OpportunityID, 999}); err != nil || n != 1 {
 		t.Fatalf("mark shown: %d %v", n, err)

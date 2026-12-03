@@ -417,7 +417,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		}
 	}
 	if target == 0 && !in.NotDuplicate {
-		dup, err := s.findDuplicate(ctx, tx, in.Title, in.Link)
+		dup, err := s.findDuplicate(ctx, tx, in.Title, in.Link, in.Deadline)
 		if err != nil {
 			return res, err
 		}
@@ -432,9 +432,19 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		return res, &ValidationError{p}
 	}
 
-	fit := *in.FitScore
+	fitAI := *in.FitScore
+	fit := applyBoosts(fitAI, in.Title+" "+in.Summary)
+	if fit != fitAI {
+		res.Notes = append(res.Notes, fmt.Sprintf("fit_score raised from %d to %d: the student asked to rank hackathons higher", fitAI, fit))
+	}
+	ageOK := false
+	if target != 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT age_ok = 1 FROM opportunities WHERE id = ?`, target).Scan(&ageOK); err != nil {
+			return res, err
+		}
+	}
 	missing := in.Missing
-	if note, ok := s.ageRule(in.MinAge, in.Deadline); ok {
+	if note, ok := s.ageRule(in.MinAge, in.Deadline); ok && !ageOK {
 		missing = append(missing, note)
 		if fit > AgeCap {
 			fit = AgeCap
@@ -451,12 +461,12 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	miss, _ := json.Marshal(missing)
 	now := s.stamp()
 	fields := []any{in.Title, null(in.Org), in.Type, null(in.Deadline), null(in.Requirements), null(in.Link),
-		null(in.Summary), fit, string(reasons), string(miss), in.MinAge, null(in.Format), now}
+		null(in.Summary), fit, string(reasons), string(miss), in.MinAge, null(in.Format), fitAI, now}
 
 	if target == 0 {
 		r, err := tx.ExecContext(ctx, `INSERT INTO opportunities (title, org, type, deadline, requirements, link, summary,
-			fit_score, fit_reasons, missing, min_age, format, updated_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
+			fit_score, fit_reasons, missing, min_age, format, fit_ai, updated_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
 		if err != nil {
 			return res, err
 		}
@@ -466,10 +476,17 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, created_at) VALUES (?, 'new', ?)`, target, now); err != nil {
 			return res, err
 		}
+		if fit < MinCardFit { // kept for metrics and feedback, never shown
+			if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'skipped', ?, ?)`,
+				target, fmt.Sprintf("source: auto: fit < %d", MinCardFit), now); err != nil {
+				return res, err
+			}
+			res.Notes = append(res.Notes, fmt.Sprintf("fit below %d: card saved but hidden from the digest", MinCardFit))
+		}
 		res.Created = true
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE opportunities SET title = ?, org = ?, type = ?, deadline = ?, requirements = ?,
-			link = ?, summary = ?, fit_score = ?, fit_reasons = ?, missing = ?, min_age = ?, format = ?, updated_at = ?
+			link = ?, summary = ?, fit_score = ?, fit_reasons = ?, missing = ?, min_age = ?, format = ?, fit_ai = ?, updated_at = ?
 			WHERE id = ?`, append(fields, target)...); err != nil {
 			return res, err
 		}
@@ -500,22 +517,60 @@ func normTitle(t string) string {
 	return b.String()
 }
 
-// findDuplicate looks for an existing card with the same title or link. Code-enforced,
-// because the AI does not always call find_opportunities.
-func (s *Service) findDuplicate(ctx context.Context, tx *sql.Tx, title, link string) (string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, title, COALESCE(link, '') FROM opportunities`)
+// titleTokens: words of 3+ letters/digits, cut to 5 runes (a crude stem, so
+// "гранту"/"грант" and "«Дії»"/"Дії" match). Very common words are dropped.
+func titleTokens(t string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(t), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		r := []rune(w)
+		if len(r) < 3 || stopWords[w] {
+			continue
+		}
+		if len(r) > 5 {
+			r = r[:5]
+		}
+		out[string(r)] = true
+	}
+	return out
+}
+
+var stopWords = map[string]bool{"від": true, "для": true, "the": true, "and": true, "kse": true, "university": true}
+
+// similarity is the Jaccard index of two token sets. Titles with fewer than 3
+// tokens are too short to compare this way (only the exact checks apply).
+func similarity(a, b map[string]bool) float64 {
+	if len(a) < 3 || len(b) < 3 {
+		return 0
+	}
+	inter := 0
+	for w := range a {
+		if b[w] {
+			inter++
+		}
+	}
+	return float64(inter) / float64(len(a)+len(b)-inter)
+}
+
+// findDuplicate looks for an existing card that is probably the same thing:
+// same link, same normalized title, a very similar title (>= 0.6), or a similar
+// title (>= 0.4) with the same deadline. It only warns: the AI can confirm a
+// different opportunity with not_duplicate. Code-enforced, because the AI does
+// not always call find_opportunities.
+func (s *Service) findDuplicate(ctx context.Context, tx *sql.Tx, title, link, deadline string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, title, COALESCE(link, ''), COALESCE(deadline, '') FROM opportunities`)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
-	want := normTitle(title)
+	want, wantTok := normTitle(title), titleTokens(title)
 	for rows.Next() {
 		var id int64
-		var t, l string
-		if err := rows.Scan(&id, &t, &l); err != nil {
+		var t, l, d string
+		if err := rows.Scan(&id, &t, &l, &d); err != nil {
 			return "", err
 		}
-		if normTitle(t) == want || (link != "" && l == link) {
+		sim := similarity(wantTok, titleTokens(t))
+		if normTitle(t) == want || (link != "" && l == link) || sim >= 0.6 || (sim >= 0.4 && deadline != "" && d == deadline) {
 			return fmt.Sprintf("looks like a duplicate of opportunity %d (%q): pass opportunity_id %d to merge the sources; "+
 				"if it is really a different opportunity, call again with not_duplicate true", id, t, id), nil
 		}
@@ -598,11 +653,13 @@ type Card struct {
 	Status       string   `json:"status"`
 	SourceURLs   []string `json:"source_urls,omitempty"`
 	ReminderDue  string   `json:"reminder_due,omitempty"`
+	StatusAt     string   `json:"-"` // when the status last changed (RFC3339, "" = never)
 }
 
 const cardSelect = `SELECT o.id, o.title, COALESCE(o.org, ''), o.type, COALESCE(o.deadline, ''), COALESCE(o.link, ''),
 	COALESCE(o.summary, ''), COALESCE(o.requirements, ''), COALESCE(o.format, ''), COALESCE(o.min_age, 0),
 	COALESCE(o.fit_score, 0), COALESCE(o.fit_reasons, '[]'), COALESCE(o.missing, '[]'), COALESCE(st.status, 'new'),
+	COALESCE(st.created_at, ''),
 	(SELECT json_group_array(r.url) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
 	 WHERE s.opportunity_id = o.id AND r.url <> '')
 	FROM opportunities o LEFT JOIN opportunity_status st ON st.opportunity_id = o.id `
@@ -619,7 +676,7 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 		var c Card
 		var reasons, missing, urls string
 		if err := rows.Scan(&c.ID, &c.Title, &c.Org, &c.Type, &c.Deadline, &c.Link, &c.Summary, &c.Requirements,
-			&c.Format, &c.MinAge, &c.FitScore, &reasons, &missing, &c.Status, &urls); err != nil {
+			&c.Format, &c.MinAge, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(reasons), &c.FitReasons)

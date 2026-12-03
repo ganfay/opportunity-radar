@@ -6,7 +6,8 @@
 //	radar mcp              MCP server (stdio) for the AI normalizer and digest
 //	radar top [-n 10]      best open opportunity cards
 //	radar stats [-days 30] metrics: source health, funnel, AI quality
-//	radar tg sync          read replies in the Telegram bot: statuses, feedback, /top, /stats
+//	radar tg sync          read replies in the Telegram bot once: statuses, feedback, /top, /stats, reminders
+//	radar tg serve         the same, always on (long polling): answers in seconds
 //
 // Exit code 2 means "alert": a source returned 0 items or failed.
 package main
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ganfay/opportunity-radar/internal/collector"
@@ -54,7 +56,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
@@ -187,7 +189,7 @@ func run(args []string) error {
 	if fs.NArg() == 0 {
 		return usage()
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	st, err := store.Open(*dbPath)
@@ -249,6 +251,9 @@ func run(args []string) error {
 	case "mcp":
 		return mcpCmd(ctx, st)
 	case "tg":
+		if fs.Arg(1) == "serve" {
+			return tgServe(ctx, st)
+		}
 		if fs.Arg(1) != "sync" {
 			return usage()
 		}

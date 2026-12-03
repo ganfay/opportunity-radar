@@ -33,7 +33,11 @@ Rules:
   and name the requirement in missing. If you are not sure a requirement is strict, do not lower the score:
   the student prefers reading one extra card to missing a chance.
 - A deadline that has already passed is not an opportunity: skip_item with reason "deadline passed".
-- Set min_age when the item states an age limit (e.g. 18+). The server applies the age rule itself.
+- Set min_age only for a strict lower limit (e.g. "18+", "від 18 років"). A range like "18–24" in a student event is
+  usually a target audience, not a rule: set min_age only if the item says younger people cannot take part.
+  The server applies the age rule itself, and skips it for cards where the student said "вік ок".
+- Score honestly: the server itself adds the student's standing preferences (hackathons get a boost) and hides
+  cards below 15, so do not inflate or deflate scores for those reasons.
 - Write titles, summaries and reasons in Ukrainian.
 
 Digest: in_progress first (one line each), then top_for_me with fresh_only true and n 30, grouped, not cut:
@@ -41,7 +45,8 @@ Digest: in_progress first (one line each), then top_for_me with fresh_only true 
   below 20 -> only the number of such cards. Add due reminders from upcoming_deadlines.
   Cards the student marked interested/applying stay in the digest while open; skipped ones never come back.
   After sending: mark_shown with every card id in the message, mark_reminded for every reminder sent.
-Statuses and feedback from the student's chat: set_status, add_feedback.`
+Statuses, feedback and reminders from the student's chat are handled by the Telegram bot in code
+("#29 нагадай" sends a real reminder); answer questions from recent_feedback, never promise reminders yourself.`
 
 type pendingArgs struct {
 	Limit int `json:"limit"`
@@ -171,11 +176,13 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 			}),
 		},
 		{
-			Name:        "in_progress",
-			Description: "Cards the student marked interested/applying that are still open. Show them in every digest so he does not forget.",
+			Name: "in_progress",
+			Description: "Cards the student marked interested/applying that are still open, filtered for the digest: " +
+				"cards = deadline within 7 days, status changed in the last 3 days, or Monday (weekly review of all). " +
+				"hidden = how many others are held back (they are in /top). Show cards; if hidden > 0 add one line about them.",
 			InputSchema: schema(map[string]any{}),
 			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {
-				return svc.InProgress(ctx)
+				return svc.InProgressFocus(ctx)
 			}),
 		},
 		{
@@ -273,7 +280,7 @@ func mcpCmd(ctx context.Context, st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	srv := &mcp.Server{Name: "opportunity-radar", Version: "0.3", Instructions: instructions, Tools: radarTools(svc),
+	srv := &mcp.Server{Name: "opportunity-radar", Version: "0.4", Instructions: instructions, Tools: radarTools(svc),
 		OnCall: svc.LogToolCall}
 	return srv.Serve(ctx, os.Stdin, os.Stdout)
 }

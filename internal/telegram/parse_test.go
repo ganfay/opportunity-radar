@@ -51,3 +51,28 @@ func TestChunks(t *testing.T) {
 		t.Fatalf("chunks: %d", len(parts))
 	}
 }
+
+// Real messages from the chat (26.11–30.11.2026).
+func TestParseRealReplies(t *testing.T) {
+	p := Parse("#29 окей супер зареєструюсь нагадай")
+	if len(p.Actions) != 1 || p.Actions[0].Status != "remind" || len(p.Notes) != 1 {
+		t.Fatalf("'нагадай' inside a sentence: %+v", p)
+	}
+	p = Parse("#29 зареєструюсь, нагадай 10.12")
+	want := []Action{{IDs: []int64{29}, Status: "applying", Reason: "нагадай 10.12"}, {IDs: []int64{29}, Status: "remind", Reason: "10.12"}}
+	if !reflect.DeepEqual(p.Actions, want) {
+		t.Fatalf("register + remind: %+v", p.Actions)
+	}
+	if p := Parse("#29 нагадай"); len(p.Actions) != 1 || p.Actions[0].Status != "remind" {
+		t.Fatalf("plain remind: %+v", p.Actions)
+	}
+	if p := Parse("#19 їду"); p.Actions[0].Status != "applied" {
+		t.Fatalf("їду: %+v", p.Actions)
+	}
+	if p := Parse("#19 вік ок, там можна до 18"); p.Actions[0].Status != "age_ok" {
+		t.Fatalf("вік ок: %+v", p.Actions)
+	}
+	if p := Parse("#24 пізніше"); p.Actions[0].Status != "later" {
+		t.Fatal("пізніше keeps its meaning: back in the next digest")
+	}
+}
