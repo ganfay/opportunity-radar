@@ -1,0 +1,47 @@
+package telegram
+
+import "context"
+
+// Button is an inline button under a message. Data comes back in a CallbackQuery
+// (max 64 bytes).
+type Button struct {
+	Text string `json:"text"`
+	Data string `json:"callback_data"`
+}
+
+// CallbackQuery is a tap on an inline button.
+type CallbackQuery struct {
+	ID   string `json:"id"`
+	From struct {
+		ID int64 `json:"id"`
+	} `json:"from"`
+	Message *Message `json:"message"`
+	Data    string   `json:"data"`
+}
+
+func markup(kb [][]Button) map[string]any {
+	if kb == nil {
+		kb = [][]Button{}
+	}
+	return map[string]any{"inline_keyboard": kb}
+}
+
+// SendKB sends one HTML message (max 4096 chars) with inline buttons and returns its id.
+func (c *Client) SendKB(ctx context.Context, chatID int64, html string, kb [][]Button, silent bool) (int64, error) {
+	var m Message
+	err := c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": html, "parse_mode": "HTML",
+		"link_preview_options": map[string]any{"is_disabled": true}, "disable_notification": silent,
+		"reply_markup": markup(kb)}, &m)
+	return m.MessageID, err
+}
+
+// Edit replaces the text and buttons of a sent message (a tap changes the card in place).
+func (c *Client) Edit(ctx context.Context, chatID, msgID int64, html string, kb [][]Button) error {
+	return c.call(ctx, "editMessageText", map[string]any{"chat_id": chatID, "message_id": msgID, "text": html,
+		"parse_mode": "HTML", "link_preview_options": map[string]any{"is_disabled": true}, "reply_markup": markup(kb)}, nil)
+}
+
+// AnswerCallback stops the loading clock on the button; text (optional) is a short toast.
+func (c *Client) AnswerCallback(ctx context.Context, id, text string) error {
+	return c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id, "text": text}, nil)
+}

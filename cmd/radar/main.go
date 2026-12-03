@@ -254,6 +254,9 @@ func run(args []string) error {
 		if fs.Arg(1) == "serve" {
 			return tgServe(ctx, st)
 		}
+		if fs.Arg(1) == "preview" { // test of variant A: radar tg preview ["AI note"]
+			return tgPreview(ctx, st, strings.Join(fs.Args()[2:], " "))
+		}
 		if fs.Arg(1) != "sync" {
 			return usage()
 		}
