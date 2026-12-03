@@ -11,7 +11,7 @@ import (
 	"github.com/ganfay/opportunity-radar/internal/store"
 )
 
-const instructions = `Opportunity radar for one KSE student: it turns raw posts (Slack, Notion) into opportunity cards.
+const instructions = `Opportunity radar for one KSE student: it turns raw posts (Slack, Notion, KSE mail) into opportunity cards.
 
 Normalizer workflow:
 1. Read the student's CURRENT goals and constraints from the second-brain-memory note main/start-here,
@@ -32,6 +32,9 @@ Rules:
 - If the student clearly fails a hard requirement (year of study, degree, years of experience), set fit_score at most 30
   and name the requirement in missing. If you are not sure a requirement is strict, do not lower the score:
   the student prefers reading one extra card to missing a chance.
+- KSE mail (kind gmail_message) is the student's own inbox: most of it is study routine (schedule, homework, Moodle,
+  admin notices) -> skip_item. Save only real chances to act (grants, scholarships, programs, events, jobs, calls to
+  register). A mail addressed to the student personally (a decision, an invitation) gets a higher fit than a mass mailing.
 - A deadline that has already passed is not an opportunity: skip_item with reason "deadline passed".
 - Set min_age only for a strict lower limit (e.g. "18+", "від 18 років"). A range like "18–24" in a student event is
   usually a target audience, not a rule: set min_age only if the item says younger people cannot take part.

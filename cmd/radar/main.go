@@ -25,8 +25,10 @@ import (
 	"time"
 
 	"github.com/ganfay/opportunity-radar/internal/collector"
+	"github.com/ganfay/opportunity-radar/internal/collector/gmail"
 	"github.com/ganfay/opportunity-radar/internal/collector/notion"
 	"github.com/ganfay/opportunity-radar/internal/collector/slack"
+	"github.com/ganfay/opportunity-radar/internal/google"
 	"github.com/ganfay/opportunity-radar/internal/secrets"
 	"github.com/ganfay/opportunity-radar/internal/store"
 )
@@ -56,13 +58,25 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview | digest send [-note-file F] | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview | digest send [-note-file F] | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
 	c := notion.New()
 	c.Log = logf
 	return c
+}
+
+// newGmail: the KSE inbox. Not logged in yet = (nil, nil), so "collect all" just skips it.
+func newGmail(logf func(string, ...any)) (collector.Collector, error) {
+	g, err := google.New(filepath.Dir(secrets.DefaultPath()))
+	if err != nil {
+		return nil, err
+	}
+	if !g.LoggedIn() {
+		return nil, nil
+	}
+	return &gmail.Collector{G: g, Query: os.Getenv("RADAR_GMAIL_QUERY"), Log: logf}, nil
 }
 
 func newSlack(logf func(string, ...any)) (*slack.Collector, error) {
@@ -212,8 +226,23 @@ func run(args []string) error {
 				return err
 			}
 			cs = append(cs, sc)
+		case "gmail":
+			gc, err := newGmail(logf)
+			if err != nil {
+				return err
+			}
+			if gc == nil {
+				return fmt.Errorf("gmail: not logged in, run: radar google login")
+			}
+			cs = append(cs, gc)
 		case "all":
 			cs = append(cs, newNotion(logf))
+			if gc, err := newGmail(logf); err != nil {
+				fmt.Fprintln(os.Stderr, "ALERT: gmail:", err)
+				alerted = true
+			} else if gc != nil {
+				cs = append(cs, gc)
+			}
 			if sc, err := newSlack(logf); err != nil {
 				fmt.Fprintln(os.Stderr, "ALERT: slack not configured:", err)
 				alerted = true
@@ -234,6 +263,20 @@ func run(args []string) error {
 		if alerted {
 			return errAlert
 		}
+		return nil
+	case "google": // radar google login: connect the KSE account (read-only mail + calendar)
+		if fs.Arg(1) != "login" {
+			return usage()
+		}
+		g, err := google.New(filepath.Dir(secrets.DefaultPath()))
+		if err != nil {
+			return err
+		}
+		email, err := g.Login(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Println("google: connected", email)
 		return nil
 	case "slack":
 		if fs.Arg(1) != "channels" {
