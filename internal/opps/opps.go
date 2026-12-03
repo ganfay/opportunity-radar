@@ -883,3 +883,8 @@ func (s *Service) AddFeedback(ctx context.Context, id int64, kind, text string) 
 	}
 	return r.LastInsertId()
 }
+
+// Cards returns one card by id (any status), for the bot's card view.
+func (s *Service) Cards(ctx context.Context, id int64) ([]Card, error) {
+	return s.cards(ctx, `WHERE o.id = ?`, id)
+}

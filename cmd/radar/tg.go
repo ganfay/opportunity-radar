@@ -179,7 +179,9 @@ func tgServe(ctx context.Context, st *store.Store) error {
 		}
 		backoff = 5 * time.Second
 		for _, u := range ups {
-			if text, _, ok := b.reply(ctx, u.Message, false); ok {
+			if u.Callback != nil {
+				b.callback(ctx, u.Callback)
+			} else if text, _, ok := b.reply(ctx, u.Message, false); ok {
 				if err := b.tg.Send(ctx, b.chatID, text, u.Message.MessageID, true); err != nil {
 					fmt.Fprintln(os.Stderr, "tg: reply failed:", err)
 				}

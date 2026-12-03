@@ -77,15 +77,16 @@ type Message struct {
 }
 
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID int64          `json:"update_id"`
+	Message  *Message       `json:"message"`
+	Callback *CallbackQuery `json:"callback_query"`
 }
 
 // Updates returns new messages. Telegram keeps them for 24 hours only.
 // wait > 0 = long polling: Telegram holds the request until a message comes or wait passes.
 func (c *Client) Updates(ctx context.Context, offset int64, wait time.Duration) ([]Update, error) {
 	var ups []Update
-	err := c.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": int(wait.Seconds()), "allowed_updates": []string{"message"}}, &ups)
+	err := c.call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": int(wait.Seconds()), "allowed_updates": []string{"message", "callback_query"}}, &ups)
 	return ups, err
 }
 

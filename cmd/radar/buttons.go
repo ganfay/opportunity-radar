@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/ganfay/opportunity-radar/internal/opps"
+	"github.com/ganfay/opportunity-radar/internal/telegram"
+)
+
+// Inline buttons. Callback data: "o:ID" open card, "y:ID" так (applying),
+// "m:ID" може (interested + reminder), "n:ID" ні (ask reason), "r:ID:k" skip
+// with reason k, "t:ID" remind, "all" = /top.
+
+var skipReasons = []struct{ key, text string }{
+	{"p", "не мій профіль"}, {"t", "нема часу"}, {"a", "вік / умови"}, {"o", "інше"},
+}
+
+func cardButtons(c opps.Card) [][]telegram.Button {
+	mark := func(on bool, s string) string {
+		if on {
+			return s + " ✓"
+		}
+		return s
+	}
+	id := c.ID
+	return [][]telegram.Button{
+		{
+			{Text: mark(c.Status == "applying" || c.Status == "applied", "✅ Так"), Data: fmt.Sprintf("y:%d", id)},
+			{Text: mark(c.Status == "interested", "🤔 Може"), Data: fmt.Sprintf("m:%d", id)},
+			{Text: mark(c.Status == "skipped", "❌ Ні"), Data: fmt.Sprintf("n:%d", id)},
+		},
+		{{Text: "⏰ Нагадай", Data: fmt.Sprintf("t:%d", id)}},
+	}
+}
+
+// cardView is one card opened from the digest; note is the result of the last tap.
+func cardView(c opps.Card, note string) string {
+	title := html.EscapeString(c.Title)
+	if c.Link != "" {
+		title = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(c.Link), title)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "<b>#%d</b> %s\n", c.ID, title)
+	if c.Deadline != "" {
+		fmt.Fprintf(&b, "📅 до %s", dayDate(c.Deadline))
+		if c.DaysLeft != nil {
+			fmt.Fprintf(&b, " · %d дн.", *c.DaysLeft)
+		}
+		b.WriteString("\n")
+	}
+	if c.Org != "" {
+		b.WriteString("🏢 " + html.EscapeString(clip(c.Org, 60)) + "\n")
+	}
+	if c.Format != "" {
+		b.WriteString("📍 " + html.EscapeString(clip(c.Format, 60)) + "\n")
+	}
+	if c.Summary != "" {
+		b.WriteString("\n" + html.EscapeString(clip(c.Summary, 400)) + "\n")
+	}
+	for _, r := range c.FitReasons {
+		b.WriteString("💡 " + html.EscapeString(clip(r, 150)) + "\n")
+	}
+	for _, m := range c.Missing {
+		b.WriteString("⚠️ " + html.EscapeString(clip(m, 150)) + "\n")
+	}
+	if note != "" {
+		b.WriteString("\n" + note)
+	} else {
+		b.WriteString("\n<b>Подаєш?</b>")
+	}
+	return b.String()
+}
+
+func (b *bot) card(ctx context.Context, id int64) (opps.Card, error) {
+	cs, err := b.svc.Cards(ctx, id)
+	if err != nil {
+		return opps.Card{}, err
+	}
+	if len(cs) == 0 {
+		return opps.Card{}, fmt.Errorf("картки #%d нема", id)
+	}
+	return cs[0], nil
+}
+
+// callback handles a button tap. Only taps from the owner's chat count.
+func (b *bot) callback(ctx context.Context, q *telegram.CallbackQuery) {
+	if q.Message == nil || q.Message.Chat.ID != b.chatID {
+		_ = b.tg.AnswerCallback(ctx, q.ID, "")
+		return
+	}
+	toast, err := b.tap(ctx, q.Message.MessageID, q.Data)
+	if err != nil {
+		toast = "⚠️ " + clip(shortErr(err), 150)
+		fmt.Fprintln(os.Stderr, "tg: button:", err)
+	}
+	_ = b.tg.AnswerCallback(ctx, q.ID, toast)
+}
+
+func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error) {
+	if data == "all" {
+		return "", b.tg.Send(ctx, b.chatID, tgTop(ctx, b.svc), 0, true)
+	}
+	parts := strings.Split(data, ":")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("невідома кнопка")
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("невідома кнопка")
+	}
+	edit := func(note string, kb [][]telegram.Button) error {
+		c, err := b.card(ctx, id)
+		if err != nil {
+			return err
+		}
+		if kb == nil {
+			kb = cardButtons(c)
+		}
+		return b.tg.Edit(ctx, b.chatID, msgID, cardView(c, note), kb)
+	}
+	switch parts[0] {
+	case "o":
+		c, err := b.card(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		_, err = b.tg.SendKB(ctx, b.chatID, cardView(c, ""), cardButtons(c), true)
+		return "", err
+	case "y":
+		if err := b.svc.SetStatus(ctx, id, "applying", ""); err != nil {
+			return "", err
+		}
+		return "✅ подаюсь", edit("✅ <b>Так</b> → подаюсь. Подав? Напиши <code>#"+parts[1]+" подав</code>", nil)
+	case "m":
+		if err := b.svc.SetStatus(ctx, id, "interested", ""); err != nil {
+			return "", err
+		}
+		on, err := b.svc.Remind(ctx, id, "")
+		if err != nil {
+			return "", err
+		}
+		return "🤔 нагадаю " + humanDate(on), edit("🤔 <b>Може</b> → нагадаю <b>"+humanDate(on)+"</b>", nil)
+	case "t":
+		on, err := b.svc.Remind(ctx, id, "")
+		if err != nil {
+			return "", err
+		}
+		return "⏰ " + humanDate(on), edit("⏰ нагадаю <b>"+humanDate(on)+"</b> <i>(інша дата: <code>#"+parts[1]+" нагадай 10.12</code>)</i>", nil)
+	case "n":
+		var row1, row2 []telegram.Button
+		for i, r := range skipReasons {
+			btn := telegram.Button{Text: r.text, Data: fmt.Sprintf("r:%d:%s", id, r.key)}
+			if i < 2 {
+				row1 = append(row1, btn)
+			} else {
+				row2 = append(row2, btn)
+			}
+		}
+		return "", edit("❌ <b>Ні</b> — чому? (1 тап, це навчає радар)", [][]telegram.Button{row1, row2})
+	case "r":
+		if len(parts) < 3 {
+			return "", fmt.Errorf("невідома кнопка")
+		}
+		if parts[2] == "o" {
+			return "", edit("✍️ Напиши причину: <code>#"+parts[1]+" пропуск: …</code>", nil)
+		}
+		reason := ""
+		for _, r := range skipReasons {
+			if r.key == parts[2] {
+				reason = r.text
+			}
+		}
+		if reason == "" {
+			return "", fmt.Errorf("невідома причина")
+		}
+		if err := b.svc.SetStatus(ctx, id, "skipped", reason); err != nil {
+			return "", err
+		}
+		return "❌ пропуск", edit("❌ <b>Ні</b> — "+reason, nil)
+	}
+	return "", fmt.Errorf("невідома кнопка")
+}
