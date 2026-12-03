@@ -55,6 +55,9 @@ func cardView(c opps.Card, note string) string {
 		}
 		b.WriteString("\n")
 	}
+	if c.EventStart != "" {
+		b.WriteString("🗓 " + eventWhen(c) + "\n")
+	}
 	if c.Org != "" {
 		b.WriteString("🏢 " + html.EscapeString(clip(c.Org, 60)) + "\n")
 	}
@@ -78,7 +81,9 @@ func cardView(c opps.Card, note string) string {
 	return b.String()
 }
 
-// toCalendar puts the card's deadline into the KSE calendar once; returns a line for the card.
+// toCalendar puts the card into the KSE calendar once: a timed event when the exact
+// time is known (event_start), and an all-day deadline when there is a separate
+// deadline day. Event ids are stored comma-separated. Returns a line for the card.
 func (b *bot) toCalendar(ctx context.Context, id int64) string {
 	if b.gcal == nil {
 		return ""
@@ -87,7 +92,7 @@ func (b *bot) toCalendar(ctx context.Context, id int64) string {
 		return "\n📅 вже в календарі"
 	}
 	c, err := b.card(ctx, id)
-	if err != nil || c.Deadline == "" {
+	if err != nil {
 		return ""
 	}
 	desc := c.Summary
@@ -95,26 +100,57 @@ func (b *bot) toCalendar(ctx context.Context, id int64) string {
 		desc += "\n\n" + c.Link
 	}
 	desc += fmt.Sprintf("\n\nOpportunity Radar #%d", c.ID)
-	ev, err := b.gcal.AddDeadline(ctx, google.Deadline{Title: "⏰ Дедлайн: " + c.Title, Date: c.Deadline, Description: desc})
-	if err != nil {
+	var ids, lines []string
+	fail := func(err error) string {
 		fmt.Fprintln(os.Stderr, "tg: calendar:", err)
 		return "\n⚠️ календар: " + html.EscapeString(clip(err.Error(), 100))
 	}
-	if err := b.svc.SetCalendarEvent(ctx, id, ev); err != nil {
+	if c.EventStart != "" {
+		ev, err := b.gcal.AddEvent(ctx, google.Event{Title: "📍 " + c.Title, Start: c.EventStart, End: c.EventEnd, Description: desc})
+		if err != nil {
+			return fail(err)
+		}
+		ids = append(ids, ev)
+		lines = append(lines, "📅 подія "+eventWhen(c)+" — у календарі")
+	}
+	if c.Deadline != "" && !strings.HasPrefix(c.EventStart, c.Deadline) {
+		ev, err := b.gcal.AddDeadline(ctx, google.Deadline{Title: "⏰ Дедлайн: " + c.Title, Date: c.Deadline, Description: desc})
+		if err != nil {
+			return fail(err)
+		}
+		ids = append(ids, ev)
+		lines = append(lines, "📅 дедлайн "+dayDate(c.Deadline)+" — у календарі")
+	}
+	if len(ids) == 0 {
 		return ""
 	}
-	return "\n📅 дедлайн " + dayDate(c.Deadline) + " — у календарі"
+	if err := b.svc.SetCalendarEvent(ctx, id, strings.Join(ids, ",")); err != nil {
+		return ""
+	}
+	return "\n" + strings.Join(lines, "\n")
 }
 
-// fromCalendar removes the card's deadline event (the student said "Ні").
+// eventWhen: "12.12 (сб) 19:00–21:00".
+func eventWhen(c opps.Card) string {
+	d, t, _ := strings.Cut(c.EventStart, " ")
+	s := dayDate(d) + " " + t
+	if c.EventEnd != "" {
+		s += "–" + c.EventEnd
+	}
+	return s
+}
+
+// fromCalendar removes the card's events (the student said "Ні").
 func (b *bot) fromCalendar(ctx context.Context, id int64) string {
-	ev := b.svc.CalendarEvent(ctx, id)
-	if b.gcal == nil || ev == "" {
+	evs := b.svc.CalendarEvent(ctx, id)
+	if b.gcal == nil || evs == "" {
 		return ""
 	}
-	if err := b.gcal.DeleteEvent(ctx, ev); err != nil {
-		fmt.Fprintln(os.Stderr, "tg: calendar:", err)
-		return ""
+	for _, ev := range strings.Split(evs, ",") {
+		if err := b.gcal.DeleteEvent(ctx, ev); err != nil {
+			fmt.Fprintln(os.Stderr, "tg: calendar:", err)
+			return ""
+		}
 	}
 	_ = b.svc.SetCalendarEvent(ctx, id, "")
 	return "\n📅 прибрав з календаря"

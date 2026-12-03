@@ -244,6 +244,8 @@ type SaveInput struct {
 	Summary       string      `json:"summary,omitempty"`
 	Format        string      `json:"format,omitempty"`
 	MinAge        int         `json:"min_age,omitempty"`
+	EventStart    string      `json:"event_start,omitempty"` // "YYYY-MM-DD HH:MM", Kyiv time
+	EventEnd      string      `json:"event_end,omitempty"`   // "HH:MM", same day
 	FitScore      *int        `json:"fit_score"`
 	FitReasons    []string    `json:"fit_reasons"`
 	Missing       []string    `json:"missing,omitempty"`
@@ -325,6 +327,17 @@ func (in *SaveInput) Validate() []string {
 	}
 	for _, r := range append(append([]string{}, in.FitReasons...), in.Missing...) {
 		checkLen(&p, "each reason", r, 1, 300)
+	}
+	in.EventStart, in.EventEnd = strings.TrimSpace(in.EventStart), strings.TrimSpace(in.EventEnd)
+	if in.EventStart != "" {
+		if _, err := time.Parse("2006-01-02 15:04", in.EventStart); err != nil {
+			p = append(p, "event_start: \"YYYY-MM-DD HH:MM\" (Kyiv time), or empty when the source gives no exact time")
+		}
+	}
+	if in.EventEnd != "" {
+		if _, err := time.Parse("15:04", in.EventEnd); err != nil || in.EventStart == "" {
+			p = append(p, "event_end: \"HH:MM\", only together with event_start")
+		}
 	}
 	if in.MinAge < 0 || in.MinAge > 99 {
 		p = append(p, "min_age: 0-99 (0 = no age limit)")
@@ -461,12 +474,13 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	miss, _ := json.Marshal(missing)
 	now := s.stamp()
 	fields := []any{in.Title, null(in.Org), in.Type, null(in.Deadline), null(in.Requirements), null(in.Link),
-		null(in.Summary), fit, string(reasons), string(miss), in.MinAge, null(in.Format), fitAI, now}
+		null(in.Summary), fit, string(reasons), string(miss), in.MinAge, null(in.Format), fitAI,
+		null(in.EventStart), null(in.EventEnd), now}
 
 	if target == 0 {
 		r, err := tx.ExecContext(ctx, `INSERT INTO opportunities (title, org, type, deadline, requirements, link, summary,
-			fit_score, fit_reasons, missing, min_age, format, fit_ai, updated_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
+			fit_score, fit_reasons, missing, min_age, format, fit_ai, event_start, event_end, updated_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
 		if err != nil {
 			return res, err
 		}
@@ -486,7 +500,8 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		res.Created = true
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE opportunities SET title = ?, org = ?, type = ?, deadline = ?, requirements = ?,
-			link = ?, summary = ?, fit_score = ?, fit_reasons = ?, missing = ?, min_age = ?, format = ?, fit_ai = ?, updated_at = ?
+			link = ?, summary = ?, fit_score = ?, fit_reasons = ?, missing = ?, min_age = ?, format = ?, fit_ai = ?,
+			event_start = ?, event_end = ?, updated_at = ?
 			WHERE id = ?`, append(fields, target)...); err != nil {
 			return res, err
 		}
@@ -647,6 +662,8 @@ type Card struct {
 	Requirements string   `json:"requirements,omitempty"`
 	Format       string   `json:"format,omitempty"`
 	MinAge       int      `json:"min_age,omitempty"`
+	EventStart   string   `json:"event_start,omitempty"`
+	EventEnd     string   `json:"event_end,omitempty"`
 	FitScore     int      `json:"fit_score"`
 	FitReasons   []string `json:"fit_reasons"`
 	Missing      []string `json:"missing,omitempty"`
@@ -658,6 +675,7 @@ type Card struct {
 
 const cardSelect = `SELECT o.id, o.title, COALESCE(o.org, ''), o.type, COALESCE(o.deadline, ''), COALESCE(o.link, ''),
 	COALESCE(o.summary, ''), COALESCE(o.requirements, ''), COALESCE(o.format, ''), COALESCE(o.min_age, 0),
+	COALESCE(o.event_start, ''), COALESCE(o.event_end, ''),
 	COALESCE(o.fit_score, 0), COALESCE(o.fit_reasons, '[]'), COALESCE(o.missing, '[]'), COALESCE(st.status, 'new'),
 	COALESCE(st.created_at, ''),
 	(SELECT json_group_array(r.url) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
@@ -676,7 +694,7 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 		var c Card
 		var reasons, missing, urls string
 		if err := rows.Scan(&c.ID, &c.Title, &c.Org, &c.Type, &c.Deadline, &c.Link, &c.Summary, &c.Requirements,
-			&c.Format, &c.MinAge, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls); err != nil {
+			&c.Format, &c.MinAge, &c.EventStart, &c.EventEnd, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(reasons), &c.FitReasons)

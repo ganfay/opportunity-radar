@@ -44,3 +44,40 @@ func (c *Client) AddDeadline(ctx context.Context, d Deadline) (string, error) {
 func (c *Client) DeleteEvent(ctx context.Context, id string) error {
 	return c.Do(ctx, http.MethodDelete, eventsURL+"/"+url.PathEscape(id), nil, nil)
 }
+
+// Event is a timed event (Kyiv time): Start "YYYY-MM-DD HH:MM", End "HH:MM" (empty = 1 hour).
+type Event struct {
+	Title, Start, End, Description string
+}
+
+// AddEvent creates a timed event with pop-ups a day and an hour before.
+func (c *Client) AddEvent(ctx context.Context, e Event) (string, error) {
+	kyiv, err := time.LoadLocation("Europe/Kyiv")
+	if err != nil {
+		return "", err
+	}
+	start, err := time.ParseInLocation("2006-01-02 15:04", e.Start, kyiv)
+	if err != nil {
+		return "", err
+	}
+	end := start.Add(time.Hour)
+	if t, err := time.ParseInLocation("2006-01-02 15:04", start.Format("2006-01-02")+" "+e.End, kyiv); err == nil && t.After(start) {
+		end = t
+	}
+	ev := map[string]any{
+		"summary":     e.Title,
+		"description": e.Description,
+		"start":       map[string]string{"dateTime": start.Format(time.RFC3339), "timeZone": "Europe/Kyiv"},
+		"end":         map[string]string{"dateTime": end.Format(time.RFC3339), "timeZone": "Europe/Kyiv"},
+		"colorId":     "11",
+		"reminders": map[string]any{"useDefault": false, "overrides": []map[string]any{
+			{"method": "popup", "minutes": 24 * 60},
+			{"method": "popup", "minutes": 60},
+		}},
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	err = c.Do(ctx, http.MethodPost, eventsURL, ev, &out)
+	return out.ID, err
+}

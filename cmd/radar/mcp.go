@@ -36,6 +36,9 @@ Rules:
   admin notices) -> skip_item. Save only real chances to act (grants, scholarships, programs, events, jobs, calls to
   register). A mail addressed to the student personally (a decision, an invitation) gets a higher fit than a mass mailing.
 - A deadline that has already passed is not an opportunity: skip_item with reason "deadline passed".
+- deadline = the last day to apply or register. If the item is an event with an exact start time (meeting, lecture,
+  workshop at "12.12, 19:00"), also set event_start (and event_end if given): the bot puts it into the calendar at that
+  time. For an event without a separate registration deadline, deadline = the event date.
 - Set min_age only for a strict lower limit (e.g. "18+", "від 18 років"). A range like "18–24" in a student event is
   usually a target audience, not a rule: set min_age only if the item says younger people cannot take part.
   The server applies the age rule itself, and skips it for cards where the student said "вік ок".
@@ -143,6 +146,8 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 				"summary":      str("1-3 sentences in Ukrainian"),
 				"format":       enum("", opps.Formats),
 				"min_age":      integer("age limit from the item, 0 if none"),
+				"event_start":  str("when the event itself starts, \"YYYY-MM-DD HH:MM\" Kyiv time; only if the item gives an exact time, else empty"),
+				"event_end":    str("\"HH:MM\" end time on the same day, if given; else empty"),
 				"fit_score":    integer("0-100 against the student's current goals"),
 				"fit_reasons":  strList("1-5 short reasons"),
 				"missing":      strList("0-5 things the student lacks"),

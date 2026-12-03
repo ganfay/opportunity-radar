@@ -60,7 +60,7 @@ type message struct {
 	Payload      part     `json:"payload"`
 }
 
-func (c *Collector) Collect(ctx context.Context, prior collector.Prior) (collector.Result, error) {
+func (c *Collector) Collect(ctx context.Context, _ collector.Prior) (collector.Result, error) {
 	q := c.Query
 	if q == "" {
 		q = DefaultQuery
@@ -75,11 +75,8 @@ func (c *Collector) Collect(ctx context.Context, prior collector.Prior) (collect
 		return res, err
 	}
 	for _, m := range list.Messages {
-		// A mail never changes: if we have it, skip the fetch.
-		if _, _, ok := prior.Lookup(m.ID); ok {
-			res.Counts["kse mail"]++
-			continue
-		}
+		// Known mail is fetched again on purpose: the run must report everything it
+		// sees, or a quiet day with only old mail looks like a broken source.
 		var msg message
 		if err := c.G.Get(ctx, api+"/"+m.ID+"?format=full", &msg); err != nil {
 			res.Warnings = append(res.Warnings, "gmail: message "+m.ID+": "+err.Error())

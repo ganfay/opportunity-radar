@@ -275,3 +275,25 @@ func TestDigestSlots(t *testing.T) {
 	at(26, 19)
 	check("2026-11-26/evening", true)
 }
+
+func TestEventTimeSavedAndValidated(t *testing.T) {
+	bad := SaveInput{EventStart: "12.12 19:00", EventEnd: "21:00"}
+	if got := strings.Join(bad.Validate(), " | "); !strings.Contains(got, "event_start") {
+		t.Fatalf("bad event_start accepted: %q", got)
+	}
+	endOnly := SaveInput{EventEnd: "21:00"}
+	if got := strings.Join(endOnly.Validate(), " | "); !strings.Contains(got, "event_end") {
+		t.Fatalf("event_end without start accepted: %q", got)
+	}
+	svc, items := setup(t)
+	it := items["Go intern"]
+	r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Зустріч з випускниками", Type: "event",
+		EventStart: "2026-12-12 19:00", EventEnd: "21:00", FitScore: score(70), FitReasons: []string{"нетворкінг"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := svc.Cards(ctx, r.OpportunityID)
+	if err != nil || len(cs) != 1 || cs[0].EventStart != "2026-12-12 19:00" || cs[0].EventEnd != "21:00" {
+		t.Fatalf("cards = %+v, %v", cs, err)
+	}
+}
