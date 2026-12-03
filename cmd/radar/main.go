@@ -56,7 +56,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|all | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview | digest send [-note-file F] | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
@@ -261,6 +261,22 @@ func run(args []string) error {
 			return usage()
 		}
 		return tgSync(ctx, st)
+	case "digest": // radar digest send [--note-file F]: code builds and sends the digest
+		sub := flag.NewFlagSet("digest", flag.ContinueOnError)
+		noteFile := sub.String("note-file", "", "AI note (HTML) to send before the digest; missing file = no note")
+		if fs.Arg(1) != "send" {
+			return usage()
+		}
+		if err := sub.Parse(fs.Args()[2:]); err != nil {
+			return err
+		}
+		note := ""
+		if *noteFile != "" {
+			if data, err := os.ReadFile(*noteFile); err == nil {
+				note = string(data)
+			}
+		}
+		return digestSend(ctx, st, note, *noteFile)
 	case "top":
 		sub := flag.NewFlagSet("top", flag.ContinueOnError)
 		n := sub.Int("n", 10, "how many")

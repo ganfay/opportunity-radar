@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"os"
 	"strings"
 	"time"
 
@@ -47,30 +48,43 @@ func digestLine(n int, c opps.Card) string {
 	return line
 }
 
-// buildDigest returns the digest text, its number buttons and the card ids in it.
-func buildDigest(ctx context.Context, svc *opps.Service, now time.Time) (string, [][]telegram.Button, []int64, error) {
+// digest is one built digest. Fresh = new cards (marked shown after sending).
+type digest struct {
+	Text   string
+	KB     [][]telegram.Button
+	Fresh  []int64
+	Urgent int // in-progress cards with a deadline today or tomorrow
+}
+
+// buildDigest builds the digest. evening = short: only new cards and deadlines <= 1 day,
+// no "best open" fallback.
+func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening bool) (digest, error) {
+	var d digest
 	focus, err := svc.InProgressFocus(ctx)
 	if err != nil {
-		return "", nil, nil, err
+		return d, err
 	}
-	mine := map[int64]bool{}
 	all, err := svc.InProgress(ctx)
 	if err != nil {
-		return "", nil, nil, err
+		return d, err
 	}
+	mine := map[int64]bool{}
 	for _, c := range all {
 		mine[c.ID] = true
 	}
 	newTitle := "🔥 <b>Нове</b>"
 	fresh, err := svc.Top(ctx, 5, 40, true)
 	if err != nil {
-		return "", nil, nil, err
+		return d, err
 	}
-	if len(fresh) == 0 { // nothing new: show the best open ones instead
+	for _, c := range fresh {
+		d.Fresh = append(d.Fresh, c.ID)
+	}
+	var top []opps.Card
+	if len(fresh) == 0 && !evening { // nothing new: show the best open ones instead
 		newTitle = "🔥 <b>Під тебе</b> <i>(нового нема)</i>"
-		top, err := svc.Top(ctx, 20, 50, false)
-		if err != nil {
-			return "", nil, nil, err
+		if top, err = svc.Top(ctx, 20, 50, false); err != nil {
+			return d, err
 		}
 		for _, c := range top {
 			if !mine[c.ID] && len(fresh) < 5 {
@@ -78,8 +92,26 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time) (string,
 			}
 		}
 	}
+	work := focus.Cards
+	if evening {
+		work = nil
+		for _, c := range focus.Cards {
+			if c.DaysLeft != nil && *c.DaysLeft <= 1 {
+				work = append(work, c)
+			}
+		}
+	}
+	for _, c := range work {
+		if c.DaysLeft != nil && *c.DaysLeft <= 1 {
+			d.Urgent++
+		}
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "🔎 <b>Радар · %s %d %s</b>\n", weekdaysUA[now.Weekday()], now.Day(), monthsUA[now.Month()-1])
+	icon := "🔎"
+	if evening {
+		icon = "🌙"
+	}
+	fmt.Fprintf(&b, "%s <b>Радар · %s %d %s</b>\n", icon, weekdaysUA[now.Weekday()], now.Day(), monthsUA[now.Month()-1])
 	var ids []int64
 	n := 0
 	section := func(title string, cs []opps.Card) {
@@ -94,15 +126,20 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time) (string,
 		}
 	}
 	section(newTitle, fresh)
-	section("💙 <b>У роботі</b>", focus.Cards)
-	if focus.Hidden > 0 {
+	section("💙 <b>У роботі</b>", work)
+	if focus.Hidden > 0 && !evening {
 		fmt.Fprintf(&b, "\n<i>+ ще %d у роботі без термінових дедлайнів</i>\n", focus.Hidden)
 	}
 	if n == 0 {
 		b.WriteString("\nСьогодні нічого нового.\n")
 	}
+	if now.Weekday() == time.Monday && !evening {
+		if s, err := svc.Stats(ctx, 7); err == nil {
+			fmt.Fprintf(&b, "\n📊 Тиждень: знайдено %d → карток %d → показано %d → цікаво %d → подав %d\n",
+				s.RawNew, s.Cards, s.Shown, s.Interested, s.Applied)
+		}
+	}
 	b.WriteString("\n<i>Тисни номер — відкрию картку.</i>")
-	var kb [][]telegram.Button
 	var row []telegram.Button
 	for i, id := range ids {
 		if i == digestMaxButtons {
@@ -110,12 +147,66 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time) (string,
 		}
 		row = append(row, telegram.Button{Text: fmt.Sprintf("#%d", id), Data: fmt.Sprintf("o:%d", id)})
 		if len(row) == 4 {
-			kb, row = append(kb, row), nil
+			d.KB, row = append(d.KB, row), nil
 		}
 	}
 	row = append(row, telegram.Button{Text: "📋 Усі", Data: "all"})
-	kb = append(kb, row)
-	return strings.TrimSpace(b.String()), kb, ids, nil
+	d.KB = append(d.KB, row)
+	d.Text = strings.TrimSpace(b.String())
+	return d, nil
+}
+
+// digestSend is the daily step after collect + normalize: the code builds and sends
+// the digest; note (written by the AI, may be empty) goes first as a separate message.
+// After a successful send the new cards are marked shown and the slot is closed.
+func digestSend(ctx context.Context, st *store.Store, note, noteFile string) error {
+	b, err := newBot(st)
+	if err != nil {
+		return err
+	}
+	status, err := b.svc.DigestStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.Due {
+		fmt.Println("digest: not due (" + status.SlotKey + ")")
+		return nil
+	}
+	evening := status.Slot == "evening"
+	d, err := buildDigest(ctx, b.svc, time.Now(), evening)
+	if err != nil {
+		return err
+	}
+	note = strings.TrimSpace(note)
+	if evening && len(d.Fresh) == 0 && d.Urgent == 0 && note == "" {
+		fmt.Println("digest: evening, nothing new: not sent")
+		_, err := b.svc.DigestSent(ctx)
+		return err
+	}
+	if note != "" { // the AI may use <b>, <i>, <a>, <blockquote>; send_tg had the same rule
+		if err := b.tg.Send(ctx, b.chatID, "🤖 "+note, 0, true); err != nil {
+			// broken HTML from the AI must not block the digest: send it as plain text
+			if err := b.tg.Send(ctx, b.chatID, "🤖 "+html.EscapeString(note), 0, true); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := b.tg.SendKB(ctx, b.chatID, d.Text, d.KB, false); err != nil {
+		return err
+	}
+	if len(d.Fresh) > 0 {
+		if _, err := b.svc.MarkShown(ctx, d.Fresh); err != nil {
+			return err
+		}
+	}
+	if _, err := b.svc.DigestSent(ctx); err != nil {
+		return err
+	}
+	if noteFile != "" { // a note is sent once: a failed AI run must not repeat an old one
+		_ = os.Remove(noteFile)
+	}
+	fmt.Printf("digest: sent (%s), %d new cards\n", status.SlotKey, len(d.Fresh))
+	return nil
 }
 
 // tgPreview sends the A-variant test: message 1 = the AI part (free note),
@@ -130,10 +221,10 @@ func tgPreview(ctx context.Context, st *store.Store, aiNote string) error {
 			return err
 		}
 	}
-	text, kb, _, err := buildDigest(ctx, b.svc, time.Now())
+	d, err := buildDigest(ctx, b.svc, time.Now(), false)
 	if err != nil {
 		return err
 	}
-	_, err = b.tg.SendKB(ctx, b.chatID, text, kb, false)
+	_, err = b.tg.SendKB(ctx, b.chatID, d.Text, d.KB, false)
 	return err
 }
