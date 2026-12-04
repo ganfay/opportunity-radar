@@ -15,13 +15,19 @@ North Star: real applications per month, not "how many found".
 - [x] Real reminders in code: `#29 нагадай` (3 days before the deadline, or `нагадай 10.12 / завтра / через 2 дні`)
 - [x] Fit rules in code: hackathons +15, cards below 15 hidden at once, `#19 вік ок` lifts the age cap, fuzzy duplicate check
 - [x] Alerts delivered to Telegram (⚠️ section of the daily digest)
+- [x] Digest built by code (`radar digest send`), the AI writes only a short note (questions, alerts, one tip); Gemini runs hourly (collect + normalize), digest twice a day
+- [x] Inline buttons: number → card → `Так / Може / Ні` (+ skip reason in one tap, `⏰ Нагадай`), the message is edited in place
+- [x] KSE Gmail source (read-only, `gmail.readonly`, only `@example.edu` senders; study routine filtered in the query)
+- [x] Google Calendar (KSE account): `Так` / `Може` add the deadline (all-day) or the event at its exact time (`event_start`), `Ні` removes it
 
 ## Run
 
 ```bash
 go build -o radar ./cmd/radar
 ./radar collect notion     # fetch, diff by hash, store
-./radar collect all        # notion + slack (slack failing never blocks notion)
+./radar collect all        # notion + slack + gmail (one failing source never blocks the others)
+./radar collect gmail      # KSE inbox only
+./radar google login       # connect the KSE Google account (browser, once; mail read-only + calendar events)
 ./radar slack channels     # check session, list channels (★ = watched)
 ./radar secrets init|check # create 0600 template / show which keys are set (never values)
 ./radar runs               # source health
@@ -31,6 +37,9 @@ go build -o radar ./cmd/radar
 ./radar mcp                # MCP server on stdio (for Antigravity)
 ./radar tg sync            # read bot replies once: #22 цікаво, #7 пропуск: причина, #29 нагадай, free text, /top, /stats
 ./radar tg serve           # the same, always on (deploy/systemd/install.sh); never run both at once
+./radar tg card 42         # send one card with its buttons
+./radar tg preview "note"  # test the code-built digest (does not mark cards shown)
+./radar digest send -note-file F  # the daily step: build + send the digest (if the slot is due), mark shown, close slot
 ```
 
 DB: `~/.local/share/opportunity-radar/radar.db` (override with `-db` or `RADAR_DB`).
@@ -60,6 +69,15 @@ every watched part (`<page>/sections`, `Jobs for Students/rows`) is counted and 
 - Diff = `sha256(kind, title, url, body, meta)`. Edit time is not in the hash.
 - Items that disappear get `gone_at`, but only after a healthy run (a broken run never wipes data).
 - Requests are spaced 350 ms apart with a custom User-Agent (Cloudflare blocks default ones and bursts).
+
+### Gmail + Calendar (KSE Google account)
+
+- OAuth "Desktop app" client from a personal Cloud project (KSE blocks Cloud Console for students), the KSE account is a
+  test user. Files next to `secrets.env`, both 0600: `google-client.json`, `google-token.json` (refresh token).
+- Login only accepts a `@example.edu` account. Scopes: `gmail.readonly`, `calendar.events`. Nothing is sent or deleted in mail.
+- Mail query (override `RADAR_GMAIL_QUERY`): KSE senders, last 3 days, without Moodle reminders, homework deadlines,
+  grading notices and calendar invitations.
+- Calendar event ids are stored in `opportunities.calendar_event_id` (comma-separated: timed event + deadline).
 
 ### Slack collector (plan B)
 
