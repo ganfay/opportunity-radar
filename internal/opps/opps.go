@@ -490,7 +490,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, created_at) VALUES (?, 'new', ?)`, target, now); err != nil {
 			return res, err
 		}
-		if fit < MinCardFit { // kept for metrics and feedback, never shown
+		if fit < MinCardFit && !mlActive(ctx, tx) { // kept for metrics and feedback, never shown (the model decides once it exists)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'skipped', ?, ?)`,
 				target, fmt.Sprintf("source: auto: fit < %d", MinCardFit), now); err != nil {
 				return res, err
@@ -670,7 +670,8 @@ type Card struct {
 	Status       string   `json:"status"`
 	SourceURLs   []string `json:"source_urls,omitempty"`
 	ReminderDue  string   `json:"reminder_due,omitempty"`
-	StatusAt     string   `json:"-"` // when the status last changed (RFC3339, "" = never)
+	StatusAt     string   `json:"-"`    // when the status last changed (RFC3339, "" = never)
+	P            float64  `json:"ml_p"` // model: P(the owner wants to see it); -1 = not scored yet
 }
 
 const cardSelect = `SELECT o.id, o.title, COALESCE(o.org, ''), o.type, COALESCE(o.deadline, ''), COALESCE(o.link, ''),
@@ -679,8 +680,10 @@ const cardSelect = `SELECT o.id, o.title, COALESCE(o.org, ''), o.type, COALESCE(
 	COALESCE(o.fit_score, 0), COALESCE(o.fit_reasons, '[]'), COALESCE(o.missing, '[]'), COALESCE(st.status, 'new'),
 	COALESCE(st.created_at, ''),
 	(SELECT json_group_array(r.url) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
-	 WHERE s.opportunity_id = o.id AND r.url <> '')
-	FROM opportunities o LEFT JOIN opportunity_status st ON st.opportunity_id = o.id `
+	 WHERE s.opportunity_id = o.id AND r.url <> ''),
+	COALESCE(ms.p, -1)
+	FROM opportunities o LEFT JOIN opportunity_status st ON st.opportunity_id = o.id
+	LEFT JOIN ml_scores ms ON ms.opportunity_id = o.id `
 
 func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, error) {
 	rows, err := s.DB.QueryContext(ctx, cardSelect+tail, args...)
@@ -694,7 +697,7 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 		var c Card
 		var reasons, missing, urls string
 		if err := rows.Scan(&c.ID, &c.Title, &c.Org, &c.Type, &c.Deadline, &c.Link, &c.Summary, &c.Requirements,
-			&c.Format, &c.MinAge, &c.EventStart, &c.EventEnd, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls); err != nil {
+			&c.Format, &c.MinAge, &c.EventStart, &c.EventEnd, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls, &c.P); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(reasons), &c.FitReasons)
@@ -711,7 +714,7 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 
 const openStatuses = `COALESCE(st.status, 'new') IN ('new', 'seen', 'interested')`
 
-// Top returns open cards with fit >= minFit: highest fit first, then the nearest deadline.
+// Top returns open cards with fit >= minFit: the model's score first (Gemini's fit when not scored), then the nearest deadline.
 // fresh = only cards the student has not acted on and that were never in a digest
 // (so the daily digest does not repeat itself).
 func (s *Service) Top(ctx context.Context, n, minFit int, fresh bool) ([]Card, error) {
@@ -724,7 +727,7 @@ func (s *Service) Top(ctx context.Context, n, minFit int, fresh bool) ([]Card, e
 			AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)`
 	}
 	return s.cards(ctx, where+` AND (o.deadline IS NULL OR o.deadline >= ?) AND o.fit_score >= ?
-		ORDER BY o.fit_score DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), minFit, n)
+		ORDER BY COALESCE(ms.p, o.fit_score / 100.0) DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), minFit, n)
 }
 
 // InProgress returns open cards the student marked interested or applying:

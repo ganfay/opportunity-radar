@@ -20,7 +20,7 @@ North Star: real applications per month, not "how many found".
 - [x] KSE Gmail source (read-only, `gmail.readonly`, only `@example.edu` senders; study routine filtered in the query)
 - [x] Google Calendar (KSE account): `Так` / `Може` add the deadline (all-day) or the event at its exact time (`event_start`), `Ні` removes it
 - [x] First real win (03.12): card #9 Generation Forward Scholar → 100% financial aid from KSE
-- [ ] ML (in progress, `docs/ML_PLAN.md`): labels table + `/label` mode in the bot done; next: metrics and baselines, then a Python model
+- [x] ML (`docs/ML_PLAN.md`, `ml/`): labels from every tap + `/label`; a Python model (TF-IDF + type + Gemini fit, logistic regression) picks the digest; threshold keeps recall 1.00 on held-out labels; 🎲 hidden cards with 👍/👎; nightly retrain (`radar-ml.timer`); `/ml` shows recall / precision / accuracy over time
 
 ## Run
 
@@ -41,7 +41,10 @@ go build -o radar ./cmd/radar
 ./radar tg serve           # the same, always on (deploy/systemd/install.sh); never run both at once
 ./radar tg card 42         # send one card with its buttons
 ./radar tg preview "note"  # test the code-built digest (does not mark cards shown)
-./radar digest send -note-file F  # the daily step: build + send the digest (if the slot is due), mark shown, close slot
+./radar digest send -note-file F  # the daily step: score new cards, build + send the digest (if the slot is due), mark shown, close slot
+./radar digest show        # print the digest that would go out now (sends nothing)
+./radar labels [backfill]  # ML labels: counts / turn history into labels
+./radar ml train|score|eval  # Python model in ml/: retrain (nightly timer), score new cards, baselines
 ```
 
 DB: `~/.local/share/opportunity-radar/radar.db` (override with `-db` or `RADAR_DB`).

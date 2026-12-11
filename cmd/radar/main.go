@@ -59,7 +59,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | labels [backfill] | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | labels [backfill] | ml train|score|eval | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
@@ -294,6 +294,8 @@ func run(args []string) error {
 		return printRuns(ctx, st)
 	case "mcp":
 		return mcpCmd(ctx, st)
+	case "ml": // radar ml train|score|eval: the Python model in ml/
+		return mlCmd(ctx, st.Path(), fs.Arg(1))
 	case "labels": // radar labels [backfill]: ML training labels
 		return labelsCmd(ctx, st, fs.Arg(1))
 	case "tg":
@@ -317,6 +319,9 @@ func run(args []string) error {
 	case "digest": // radar digest send [--note-file F]: code builds and sends the digest
 		sub := flag.NewFlagSet("digest", flag.ContinueOnError)
 		noteFile := sub.String("note-file", "", "AI note (HTML) to send before the digest; missing file = no note")
+		if fs.Arg(1) == "show" { // radar digest show: print what would be sent now (sends nothing)
+			return digestShow(ctx, st, sub.Parse(fs.Args()[2:]) == nil && fs.Arg(2) == "evening")
+		}
 		if fs.Arg(1) != "send" {
 			return usage()
 		}

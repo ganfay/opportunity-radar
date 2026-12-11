@@ -39,6 +39,7 @@ const tgHelp = `<b>Як відповідати</b> (кожен рядок окр
 Просто текст без #id — загальний відгук, ШІ врахує його в наступних оцінках.
 
 /label — розмітка для ML: 👍 / 👎 по одній картці (навчає радар)
+/ml — якість моделі: recall, precision, accuracy і як вони змінюються
 /top — найкращі відкриті картки
 /stats — метрики за 30 днів`
 
@@ -263,6 +264,8 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 		return tgTop(ctx, svc), false
 	case "/stats":
 		return tgStats(ctx, svc), false
+	case "/ml":
+		return tgML(ctx, svc), false
 	case "/start", "/help":
 		return tgHelp, false
 	case "":

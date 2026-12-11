@@ -74,7 +74,8 @@ def by_type(df: pd.DataFrame) -> np.ndarray:
 BASELINES: list[tuple[str, Callable[[pd.DataFrame], np.ndarray], float, bool]] = [
     ("show everything", show_all, 0.5, False),
     (f"radar now: hide fit < {AUTO_HIDE}", fit_score, AUTO_HIDE / 100, True),
-    ("radar now: fit >= 20 (in digest)", fit_score, 0.20, True),
+    ("radar now: fit >= 20", fit_score, 0.20, True),
+    ("digest until 11.12: fit >= 40", fit_score, 0.40, True),
     (f"radar now: fit >= {DETAIL} (detailed)", fit_score, DETAIL / 100, True),
     ("rule: grant/internship/practice", by_type, 0.5, False),
 ]

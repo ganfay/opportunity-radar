@@ -78,6 +78,10 @@ func (s *Service) labelStatus(ctx context.Context, db execer, id int64, status, 
 
 // SetLabel stores an answer from the /label mode: exactly one of oppID / rawID.
 func (s *Service) SetLabel(ctx context.Context, oppID, rawID int64, label *int) error {
+	return s.checkLabel(ctx, oppID, rawID, label, "label")
+}
+
+func (s *Service) checkLabel(ctx context.Context, oppID, rawID int64, label *int, origin string) error {
 	if (oppID == 0) == (rawID == 0) {
 		return &ValidationError{[]string{"label: give a card or a raw item, not both"}}
 	}
@@ -94,7 +98,12 @@ func (s *Service) SetLabel(ctx context.Context, oppID, rawID int64, label *int) 
 			return &ValidationError{[]string{fmt.Sprintf("raw_item_id %d does not exist", rawID)}}
 		}
 	}
-	return s.addLabel(ctx, s.DB, oppID, rawID, label, "label", "")
+	return s.addLabel(ctx, s.DB, oppID, rawID, label, origin, "")
+}
+
+// SetLabelFrom is SetLabel with the origin: "label" (/label mode) or "explore" (🎲 in the digest).
+func (s *Service) SetLabelFrom(ctx context.Context, oppID, rawID int64, label *int, origin string) error {
+	return s.checkLabel(ctx, oppID, rawID, label, origin)
 }
 
 // BackfillLabels turns history into labels for cards that have none yet: the

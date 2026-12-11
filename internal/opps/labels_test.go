@@ -97,3 +97,37 @@ func TestLabelsFromStatusBackfillAndQueue(t *testing.T) {
 		t.Fatal("card and raw item together must be refused")
 	}
 }
+
+func TestPickFreshByModel(t *testing.T) {
+	svc, items := setup(t)
+	save := func(it PendingItem, title string, fit int) int64 {
+		r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: title, Type: "event", Deadline: "2026-12-20",
+			FitScore: score(fit), FitReasons: []string{"x"}, NotDuplicate: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.OpportunityID
+	}
+	if _, err := svc.DB.ExecContext(ctx, `INSERT INTO ml_runs (model_version, n_labels, threshold, metrics, created_at)
+		VALUES ('v1', 50, 0.3, '{}', '2026-11-26T09:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	hi := save(items["Go intern"], "Go стажування", 5)    // low fit, but the model wants it; no auto-skip with a model
+	lo := save(items["Hackathon"], "Хакатон", 90)         // high fit, model says no
+	nos := save(items["Lunch?"], "Не оцінена картка", 40) // no score yet: falls back to fit
+	for id, p := range map[int64]float64{hi: 0.8, lo: 0.1} {
+		if _, err := svc.DB.ExecContext(ctx, `INSERT INTO ml_scores (opportunity_id, p, model_version, scored_at) VALUES (?, ?, 'v1', 'x')`, id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mp, err := svc.PickFresh(ctx, 0.3, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mp.Show) != 2 || mp.Show[0].ID != hi || mp.Show[1].ID != nos {
+		t.Fatalf("show = %+v", mp.Show)
+	}
+	if len(mp.Explore) != 1 || mp.Explore[0].ID != lo || mp.Hidden != 0 {
+		t.Fatalf("explore = %+v, hidden %d", mp.Explore, mp.Hidden)
+	}
+}

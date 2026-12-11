@@ -42,6 +42,9 @@ func digestLine(n int, c opps.Card) string {
 		}
 		line += " — " + dl
 	}
+	if c.P >= 0 {
+		line += fmt.Sprintf(" · <code>%.0f%%</code>", c.P*100)
+	}
 	if len(c.FitReasons) > 0 {
 		line += "\n    <i>💡 " + html.EscapeString(clip(c.FitReasons[0], 90)) + "</i>"
 	}
@@ -73,11 +76,21 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 		mine[c.ID] = true
 	}
 	newTitle := "🔥 <b>Нове</b>"
-	fresh, err := svc.Top(ctx, 5, 40, true)
+	run, err := svc.LatestMLRun(ctx)
 	if err != nil {
 		return d, err
 	}
-	for _, c := range fresh {
+	var fresh, explore []opps.Card
+	var pick opps.ModelPick
+	if run != nil { // the model chooses
+		if pick, err = svc.PickFresh(ctx, run.Threshold, nil); err != nil {
+			return d, err
+		}
+		fresh, explore = pick.Show, pick.Explore
+	} else if fresh, err = svc.Top(ctx, 5, 40, true); err != nil {
+		return d, err
+	}
+	for _, c := range append(append([]opps.Card{}, fresh...), explore...) {
 		d.Fresh = append(d.Fresh, c.ID)
 	}
 	var top []opps.Card
@@ -130,6 +143,10 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	if focus.Hidden > 0 && !evening {
 		fmt.Fprintf(&b, "\n<i>+ ще %d у роботі без термінових дедлайнів</i>\n", focus.Hidden)
 	}
+	section("🎲 <b>Перевірка</b> <i>(модель це сховала б. Треба було показати? 👍/👎 нижче)</i>", explore)
+	if run != nil && (pick.Hidden > 0 || pick.Waiting > 0) {
+		fmt.Fprintf(&b, "\n<i>🧠 модель сховала %d, ще %d чекають наступного дайджесту · /ml</i>\n", pick.Hidden, pick.Waiting)
+	}
 	if n == 0 {
 		b.WriteString("\nСьогодні нічого нового.\n")
 	}
@@ -152,6 +169,12 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	}
 	row = append(row, telegram.Button{Text: "📋 Усі", Data: "all"})
 	d.KB = append(d.KB, row)
+	for _, c := range explore {
+		d.KB = append(d.KB, []telegram.Button{
+			{Text: fmt.Sprintf("🎲 #%d 👍 треба", c.ID), Data: fmt.Sprintf("x:%d:1", c.ID)},
+			{Text: fmt.Sprintf("🎲 #%d 👎 ні", c.ID), Data: fmt.Sprintf("x:%d:0", c.ID)},
+		})
+	}
 	d.Text = strings.TrimSpace(b.String())
 	return d, nil
 }
@@ -173,6 +196,7 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 		return nil
 	}
 	evening := status.Slot == "evening"
+	scoreBeforeDigest(ctx, st)
 	d, err := buildDigest(ctx, b.svc, time.Now(), evening)
 	if err != nil {
 		return err
@@ -206,6 +230,28 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 		_ = os.Remove(noteFile)
 	}
 	fmt.Printf("digest: sent (%s), %d new cards\n", status.SlotKey, len(d.Fresh))
+	return nil
+}
+
+// digestShow prints the digest that would go out now, with its buttons. Nothing is sent or marked.
+func digestShow(ctx context.Context, st *store.Store, evening bool) error {
+	svc, err := newService(st)
+	if err != nil {
+		return err
+	}
+	scoreBeforeDigest(ctx, st)
+	d, err := buildDigest(ctx, svc, time.Now(), evening)
+	if err != nil {
+		return err
+	}
+	fmt.Println(d.Text)
+	for _, row := range d.KB {
+		var bs []string
+		for _, btn := range row {
+			bs = append(bs, "["+btn.Text+"]")
+		}
+		fmt.Println(strings.Join(bs, " "))
+	}
 	return nil
 }
 

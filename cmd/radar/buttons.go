@@ -207,6 +207,18 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		return b.tg.Edit(ctx, b.chatID, msgID, cardView(c, note), kb)
 	}
 	switch parts[0] {
+	case "x": // 🎲 under the digest: a label only, the card status does not change
+		if len(parts) < 3 || (parts[2] != "0" && parts[2] != "1") {
+			return "", fmt.Errorf("невідома кнопка")
+		}
+		l := int(parts[2][0] - '0')
+		if err := b.svc.SetLabelFrom(ctx, id, 0, &l, "explore"); err != nil {
+			return "", err
+		}
+		if l == 1 {
+			return fmt.Sprintf("👍 #%d: модель помилилась, вночі виправиться", id), nil
+		}
+		return fmt.Sprintf("👎 #%d: модель мала рацію", id), nil
 	case "o":
 		c, err := b.card(ctx, id)
 		if err != nil {

@@ -1,0 +1,10 @@
+[Unit]
+Description=opportunity-radar: nightly model retrain
+
+[Timer]
+OnCalendar=*-*-* 03:30
+# the laptop is often off at night: run at the next boot instead
+Persistent=true
+
+[Install]
+WantedBy=timers.target

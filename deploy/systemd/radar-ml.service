@@ -1,0 +1,7 @@
+[Unit]
+Description=opportunity-radar: retrain the ML model on all labels, score cards
+
+[Service]
+Type=oneshot
+ExecStart=/home/maks/Documents/opportunity-radar/radar ml train
+Nice=10
