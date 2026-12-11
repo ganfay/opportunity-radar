@@ -2,7 +2,8 @@
 *.db
 *.db-*
 *.env
-secrets*
+secrets*.env
+secrets*.json
 /radar
 .venv/
 __pycache__/
