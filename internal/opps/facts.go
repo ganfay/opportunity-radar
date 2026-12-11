@@ -112,8 +112,9 @@ func (s *Service) SetFacts(ctx context.Context, id int64, f Facts) error {
 	if err := s.exists(ctx, id); err != nil {
 		return err
 	}
+	now := s.stamp()
 	_, err := s.DB.ExecContext(ctx, `UPDATE opportunities SET paid = ?, min_year = ?, language = ?, effort = ?, tags = ?,
-		facts_at = ? WHERE id = ?`, append(f.columns(), s.stamp(), id)...)
+		facts_at = ?, updated_at = ? WHERE id = ?`, append(f.columns(), now, now, id)...) // updated_at: score.py re-scores it
 	if err != nil {
 		return fmt.Errorf("set facts: %w", err)
 	}

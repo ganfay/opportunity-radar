@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ganfay/opportunity-radar/internal/collector"
@@ -28,6 +29,9 @@ type Store struct {
 
 // Open creates the DB file (dir 0700) and applies pending migrations.
 func Open(path string) (*Store, error) {
+	if strings.ContainsAny(path, "?#") { // would be read as DSN parameters
+		return nil, fmt.Errorf("db path %q: must not contain ? or #", path)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

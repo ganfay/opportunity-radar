@@ -20,7 +20,7 @@ import (
 
 // readOnlyMethods is the full list of Slack API methods this program may call.
 // Anything else (conversations.mark, chat.postMessage, ...) is refused in code,
-// so a bug can never mark channels as read or post as the owner.
+// so a bug can never mark channels as read or post as the user.
 var readOnlyMethods = map[string]bool{
 	"auth.test":             true,
 	"conversations.list":    true,

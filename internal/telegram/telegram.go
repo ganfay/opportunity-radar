@@ -100,6 +100,9 @@ type Message struct {
 	Chat      struct {
 		ID int64 `json:"id"`
 	} `json:"chat"`
+	From *struct {
+		ID int64 `json:"id"`
+	} `json:"from"`
 	Text string `json:"text"`
 }
 

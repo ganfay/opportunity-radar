@@ -50,6 +50,11 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
+type labelDB interface {
+	execer
+	queryer
+}
+
 // addLabel appends a label row. label nil = "не знаю" (kept, but not trained on).
 func (s *Service) addLabel(ctx context.Context, db execer, oppID, rawID int64, label *int, origin, note string) error {
 	var opp, raw, l any
@@ -68,10 +73,23 @@ func (s *Service) addLabel(ctx context.Context, db execer, oppID, rawID int64, l
 }
 
 // labelStatus records the label implied by a status change, if any.
-func (s *Service) labelStatus(ctx context.Context, db execer, id int64, status, reason string) error {
+func (s *Service) labelStatus(ctx context.Context, db labelDB, id int64, status, reason string) error {
 	l, ok := LabelFor(status, reason)
 	if !ok {
 		return nil
+	}
+	// "skipped" after "interested"/"applying" means "read it, decided against it":
+	// he did want to SEE it, so a 1 from his earlier action stays the label.
+	if status == "skipped" && l == 0 {
+		var prev sql.NullInt64
+		var origin string
+		err := db.QueryRowContext(ctx, `SELECT label, origin FROM labels WHERE opportunity_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&prev, &origin)
+		if err == nil && origin == "status" && prev.Valid && prev.Int64 == 1 {
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
 	return s.addLabel(ctx, db, id, 0, &l, "status", strings.TrimSpace(status+" "+reason))
 }
@@ -101,7 +119,8 @@ func (s *Service) checkLabel(ctx context.Context, oppID, rawID int64, label *int
 	return s.addLabel(ctx, s.DB, oppID, rawID, label, origin, "")
 }
 
-// SetLabelFrom is SetLabel with the origin: "label" (/label mode) or "explore" (🎲 in the digest).
+// SetLabelFrom is SetLabel with the origin: "label" (/label mode), "explore" (🎲 in
+// the digest, random) or "review" (weekly review of the closest hidden calls).
 func (s *Service) SetLabelFrom(ctx context.Context, oppID, rawID int64, label *int, origin string) error {
 	return s.checkLabel(ctx, oppID, rawID, label, origin)
 }
@@ -209,7 +228,7 @@ type RawPost struct {
 
 // cards that still need a label: never labeled and not a duplicate of another card.
 const unlabeledCards = `o.id NOT IN (SELECT opportunity_id FROM labels WHERE opportunity_id IS NOT NULL)
-	AND NOT EXISTS (SELECT 1 FROM status_events e WHERE e.opportunity_id = o.id AND e.reason LIKE '%дубл%')`
+	AND NOT EXISTS (SELECT 1 FROM status_events e WHERE e.opportunity_id = o.id AND (e.reason LIKE '%дубл%' OR e.reason LIKE '%Дубл%' OR e.reason LIKE '%ДУБЛ%' OR e.reason LIKE '%duplicate%'))` // LIKE ignores case for ASCII only
 
 // posts the AI decided were not opportunities (code skips and expired posts are left out).
 const aiSkippedRaw = `r.normalize_note IS NOT NULL AND r.normalize_note NOT LIKE 'auto:%'

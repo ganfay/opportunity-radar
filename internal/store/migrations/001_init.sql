@@ -53,7 +53,7 @@ CREATE TABLE opportunities (
     summary      TEXT,
     fit_score    INTEGER CHECK (fit_score BETWEEN 0 AND 100),
     fit_reasons  TEXT, -- JSON array
-    missing      TEXT, -- JSON array: what the owner lacks for this one
+    missing      TEXT, -- JSON array: what the student lacks for this one
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );

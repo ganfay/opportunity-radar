@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"os"
@@ -80,10 +81,11 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	if err != nil {
 		return d, err
 	}
+	pol := opps.PolicyOf(run)
 	var fresh, explore []opps.Card
 	var pick opps.ModelPick
-	if run != nil { // the model chooses
-		if pick, err = svc.PickFresh(ctx, run.Threshold, nil); err != nil {
+	if run != nil { // the filter chooses (model or rule, see opps.Policy)
+		if pick, err = svc.PickFresh(ctx, pol, nil); err != nil {
 			return d, err
 		}
 		fresh, explore = pick.Show, pick.Explore
@@ -143,11 +145,11 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	if focus.Hidden > 0 && !evening {
 		fmt.Fprintf(&b, "\n<i>+ ще %d у роботі без термінових дедлайнів</i>\n", focus.Hidden)
 	}
-	section("🎲 <b>Перевірка</b> <i>(модель це сховала б. Треба було показати? 👍/👎 нижче)</i>", explore)
+	section("🎲 <b>Перевірка</b> <i>(фільтр це сховав би. Треба було показати? 👍/👎 нижче)</i>", explore)
 	var review []opps.Card
 	if run != nil && now.Weekday() == time.Monday && !evening {
 		exclude := append([]int64{}, d.Fresh...)
-		if review, err = svc.HiddenForReview(ctx, run.Threshold, 7, 5, exclude); err != nil {
+		if review, err = svc.HiddenForReview(ctx, pol, 7, 5, exclude); err != nil {
 			return d, err
 		}
 		for _, c := range review {
@@ -156,7 +158,11 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	}
 	section("🙈 <b>Сховані за тиждень — точно?</b> <i>(найближчі до порогу, 👍/👎 нижче)</i>", review)
 	if run != nil && (pick.Hidden > 0 || pick.Waiting > 0) {
-		fmt.Fprintf(&b, "\n<i>🧠 модель сховала %d, ще %d чекають наступного дайджесту · /ml</i>\n", pick.Hidden, pick.Waiting)
+		who := "правило fit<15"
+		if pol.UseModel {
+			who = "модель"
+		}
+		fmt.Fprintf(&b, "\n<i>🧠 %s сховало %d, ще %d чекають наступного дайджесту · /ml</i>\n", who, pick.Hidden, pick.Waiting)
 	}
 	if n == 0 {
 		b.WriteString("\nСьогодні нічого нового.\n")
@@ -180,12 +186,16 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	}
 	row = append(row, telegram.Button{Text: "📋 Усі", Data: "all"})
 	d.KB = append(d.KB, row)
-	for _, c := range append(append([]opps.Card{}, explore...), review...) {
-		d.KB = append(d.KB, []telegram.Button{
-			{Text: fmt.Sprintf("#%d 👍 треба", c.ID), Data: fmt.Sprintf("x:%d:1", c.ID)},
-			{Text: fmt.Sprintf("#%d 👎 ні", c.ID), Data: fmt.Sprintf("x:%d:0", c.ID)},
-		})
+	check := func(cs []opps.Card, tag string) { // tag: "" = 🎲 (random), ":r" = weekly review (closest calls)
+		for _, c := range cs {
+			d.KB = append(d.KB, []telegram.Button{
+				{Text: fmt.Sprintf("#%d 👍 треба", c.ID), Data: fmt.Sprintf("x:%d:1%s", c.ID, tag)},
+				{Text: fmt.Sprintf("#%d 👎 ні", c.ID), Data: fmt.Sprintf("x:%d:0%s", c.ID, tag)},
+			})
+		}
 	}
+	check(explore, "")
+	check(review, ":r")
 	d.Text = strings.TrimSpace(b.String())
 	return d, nil
 }
@@ -218,8 +228,8 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 		_, err := b.svc.DigestSent(ctx)
 		return err
 	}
-	if note != "" { // the AI may use <b>, <i>, <a>, <blockquote>; send_tg had the same rule
-		if err := b.tg.Send(ctx, b.chatID, "🤖 "+note, 0, true); err != nil {
+	if note != "" { // AI text comes from untrusted posts: no links or other tags, only <b>, <i>, <blockquote>
+		if err := b.tg.Send(ctx, b.chatID, "🤖 "+safeNote(note), 0, true); err != nil {
 			// broken HTML from the AI must not block the digest: send it as plain text
 			if err := b.tg.Send(ctx, b.chatID, "🤖 "+html.EscapeString(note), 0, true); err != nil {
 				return err
@@ -229,13 +239,16 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 	if _, err := b.tg.SendKB(ctx, b.chatID, d.Text, d.KB, false); err != nil {
 		return err
 	}
+	// Sent: close the slot even if marking fails, or the next run would send it all again.
+	var markErr error
 	if len(d.Fresh) > 0 {
-		if _, err := b.svc.MarkShown(ctx, d.Fresh); err != nil {
-			return err
-		}
+		_, markErr = b.svc.MarkShown(ctx, d.Fresh)
 	}
 	if _, err := b.svc.DigestSent(ctx); err != nil {
-		return err
+		return errors.Join(err, markErr)
+	}
+	if markErr != nil {
+		fmt.Fprintln(os.Stderr, "digest: mark shown:", markErr)
 	}
 	if !evening && time.Now().Weekday() == time.Monday {
 		b.sendMLChart(ctx, st) // weekly: is the model getting better?
@@ -245,6 +258,17 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 	}
 	fmt.Printf("digest: sent (%s), %d new cards\n", status.SlotKey, len(d.Fresh))
 	return nil
+}
+
+// noteTags: the only tags the AI note keeps (plain, no attributes: no links).
+var noteTags = strings.NewReplacer(
+	"&lt;b&gt;", "<b>", "&lt;/b&gt;", "</b>", "&lt;i&gt;", "<i>", "&lt;/i&gt;", "</i>",
+	"&lt;blockquote&gt;", "<blockquote>", "&lt;/blockquote&gt;", "</blockquote>")
+
+// safeNote escapes the AI note, then restores the few harmless tags. A link in it
+// could come from a post (prompt injection) and look like the bot's own advice.
+func safeNote(note string) string {
+	return noteTags.Replace(html.EscapeString(note))
 }
 
 // digestShow prints the digest that would go out now, with its buttons. Nothing is sent or marked.

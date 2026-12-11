@@ -84,7 +84,7 @@ func TestLabelsFromStatusBackfillAndQueue(t *testing.T) {
 		t.Fatalf("queue should be empty: %+v", task)
 	}
 
-	// The newest label wins: the owner changed his mind about the hackathon.
+	// The newest label wins: the owner changed their mind about the hackathon.
 	one := 1
 	if err := svc.SetLabel(ctx, hack.OpportunityID, 0, &one); err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestPickFreshByModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mp, err := svc.PickFresh(ctx, 0.3, nil)
+	mp, err := svc.PickFresh(ctx, Policy{UseModel: true, Threshold: 0.3}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,11 +148,117 @@ func TestHiddenForReview(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := svc.HiddenForReview(ctx, 0.3, 7, 5, nil)
+	got, err := svc.HiddenForReview(ctx, Policy{UseModel: true, Threshold: 0.3}, 7, 5, nil)
 	if err != nil || len(got) != 2 || got[0].ID != ids[0] || got[1].ID != ids[1] {
 		t.Fatalf("review = %+v %v (want the two hidden, closest call first)", got, err)
 	}
-	if got, _ := svc.HiddenForReview(ctx, 0.3, 7, 5, []int64{ids[0]}); len(got) != 1 || got[0].ID != ids[1] {
+	if got, _ := svc.HiddenForReview(ctx, Policy{UseModel: true, Threshold: 0.3}, 7, 5, []int64{ids[0]}); len(got) != 1 || got[0].ID != ids[1] {
 		t.Fatalf("exclude: %+v", got)
+	}
+}
+
+func TestPickFreshRuleModeAndLater(t *testing.T) {
+	svc, items := setup(t)
+	save := func(it PendingItem, title string, fit int) int64 {
+		r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: title, Type: "event", Deadline: "2026-12-20",
+			FitScore: score(fit), FitReasons: []string{"x"}, NotDuplicate: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.OpportunityID
+	}
+	// a run without mode "model" (failed the honest check, or an old run): the rule hides
+	if _, err := svc.DB.ExecContext(ctx, `INSERT INTO ml_runs (model_version, n_labels, threshold, metrics, created_at)
+		VALUES ('v1', 50, 0.3, '{"mode":"rule"}', '2026-11-26T09:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	run, err := svc.LatestMLRun(ctx)
+	if err != nil || run.UsesModel() {
+		t.Fatalf("run %+v %v: want rule mode", run, err)
+	}
+	pol := PolicyOf(run)
+	low := save(items["Go intern"], "Низький fit", 5)
+	high := save(items["Hackathon"], "Хакатон", 60)
+	for id, p := range map[int64]float64{low: 0.9, high: 0.05} {
+		if _, err := svc.DB.ExecContext(ctx, `INSERT INTO ml_scores (opportunity_id, p, model_version, scored_at) VALUES (?, ?, 'v1', 'x')`, id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mp, err := svc.PickFresh(ctx, pol, nil)
+	if err != nil || len(mp.Show) != 1 || mp.Show[0].ID != high || len(mp.Explore) != 1 || mp.Explore[0].ID != low {
+		t.Fatalf("rule mode: show %+v explore %+v %v", mp.Show, mp.Explore, err)
+	}
+	// shown, then "#id пізніше": it must come back as fresh (the later label does not hide it)
+	if _, err := svc.MarkShown(ctx, []int64{high}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Later(ctx, high); err != nil {
+		t.Fatal(err)
+	}
+	if mp, _ = svc.PickFresh(ctx, pol, nil); len(mp.Show) != 1 || mp.Show[0].ID != high {
+		t.Fatalf("after later: show %+v", mp.Show)
+	}
+	// answered in /label: no longer fresh
+	zero := 0
+	if err := svc.SetLabel(ctx, high, 0, &zero); err != nil {
+		t.Fatal(err)
+	}
+	if mp, _ = svc.PickFresh(ctx, pol, nil); len(mp.Show) != 0 {
+		t.Fatalf("after /label: show %+v", mp.Show)
+	}
+}
+
+func TestSeveralCardsFromOnePost(t *testing.T) {
+	svc, items := setup(t)
+	it := items["Hackathon"]
+	a, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Хакатон з AI", Type: "event",
+		FitScore: score(70), FitReasons: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// another opportunity from the same post: not_duplicate adds a second card
+	b, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Стипендія для учасників", Type: "grant",
+		FitScore: score(60), FitReasons: []string{"x"}, NotDuplicate: true})
+	if err != nil || !b.Created || b.OpportunityID == a.OpportunityID {
+		t.Fatalf("second card: %+v %v", b, err)
+	}
+	// updating the first by its id keeps the second
+	if _, err := svc.Save(ctx, SaveInput{OpportunityID: a.OpportunityID, Sources: ref(it), Title: "Хакатон з AI (оновлено)",
+		Type: "event", FitScore: score(70), FitReasons: []string{"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	// with two cards, a save without opportunity_id cannot guess which one: refused
+	if _, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Щось третє", Type: "event",
+		FitScore: score(60), FitReasons: []string{"x"}}); err == nil {
+		t.Fatal("want a validation error that names both cards")
+	}
+	cs, err := svc.Cards(ctx, b.OpportunityID)
+	if err != nil || len(cs) != 1 || cs[0].Title != "Стипендія для учасників" {
+		t.Fatalf("second card overwritten: %+v %v", cs, err)
+	}
+}
+
+func TestFitFloorFollowsUpdates(t *testing.T) {
+	svc, items := setup(t)
+	it := items["Go intern"]
+	r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Go стажування", Type: "job",
+		FitScore: score(5), FitReasons: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		var st string
+		_ = svc.DB.QueryRowContext(ctx, `SELECT status FROM opportunity_status WHERE opportunity_id = ?`, r.OpportunityID).Scan(&st)
+		return st
+	}
+	if status() != "skipped" {
+		t.Fatalf("fit 5: status %q, want skipped", status())
+	}
+	if _, err := svc.Save(ctx, SaveInput{OpportunityID: r.OpportunityID, Sources: ref(it), Title: "Go стажування",
+		Type: "job", FitScore: score(80), FitReasons: []string{"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if status() != "new" {
+		t.Fatalf("re-scored 80: status %q, want new", status())
 	}
 }

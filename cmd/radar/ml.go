@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ganfay/opportunity-radar/internal/opps"
@@ -48,9 +49,14 @@ func runML(ctx context.Context, dbPath, script string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	dir := mlDir()
-	cmd := exec.CommandContext(ctx, uvPath(), append([]string{"run", "--project", dir, "--quiet", "python",
+	cmd := exec.CommandContext(ctx, uvPath(), append([]string{"run", "--project", dir, "--frozen", "--quiet", "python",
 		filepath.Join(dir, script)}, args...)...)
 	cmd.Dir = dir
+	// own process group: on timeout kill uv AND its python child, so no script keeps
+	// writing scores after the digest was built
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), "RADAR_DB="+dbPath, "PYTHONWARNINGS=ignore")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -118,15 +124,22 @@ func tgML(ctx context.Context, svc *opps.Service) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "🧠 <b>Модель</b> %s · навчена %s\nМіток: %d (👍 %d · 👎 %d · 🤷 %d)\n\n",
 		last.Version, runWhen(last.At), c.Items, c.Positive, c.Negative, c.Unsure)
-	fmt.Fprintf(&b, "<b>Перевірка на картках, яких модель не бачила</b> (%d):\n", m.Model.N)
-	fmt.Fprintf(&b, "recall <b>%s</b> · precision <b>%s</b> · accuracy %.2f · PR-AUC %s\n",
-		f2(m.Model.Recall), f2(m.Model.Precision), m.Model.Accuracy, f2(m.Model.PRAUC))
-	fmt.Fprintf(&b, "показала б %d з %d, пропустила б важливих: <b>%d</b>\n", m.Model.Shown, m.Model.N, m.Model.Missed)
+	fmt.Fprintf(&b, "<b>Перевірка на картках, яких ні модель, ні поріг не бачили</b> (%d):\n", m.Model.N)
+	fmt.Fprintf(&b, "модель: recall <b>%s</b> · precision <b>%s</b> · PR-AUC %s · пропустила б <b>%d</b>, показала б %d з %d\n",
+		f2(m.Model.Recall), f2(m.Model.Precision), f2(m.Model.PRAUC), m.Model.Missed, m.Model.Shown, m.Model.N)
+	if r, ok := m.Baseline["hide_fit_lt_15"]; ok {
+		fmt.Fprintf(&b, "правило «ховати fit < 15»: recall %s · precision %s · PR-AUC %s · пропустило б %d, показало б %d з %d\n",
+			f2(r.Recall), f2(r.Precision), f2(r.PRAUC), r.Missed, r.Shown, r.N)
+	}
 	if old, ok := m.Baseline["digest_fit_ge_40"]; ok {
-		fmt.Fprintf(&b, "\n<i>Старий дайджест (fit ≥ 40): recall %s · precision %s · пропустив %d</i>\n",
+		fmt.Fprintf(&b, "<i>старий дайджест (fit ≥ 40): recall %s · precision %s · пропустив %d</i>\n",
 			f2(old.Recall), f2(old.Precision), old.Missed)
 	}
-	fmt.Fprintf(&b, "Поріг: показую, якщо p ≥ %.0f%%\n", last.Threshold*100)
+	if last.UsesModel() {
+		fmt.Fprintf(&b, "\n✅ Модель краща за правило: фільтрує вона (показую, якщо p ≥ %.0f%%)\n", last.Threshold*100)
+	} else {
+		b.WriteString("\n⏳ Модель ще не краща за правило: ховає правило fit &lt; 15, модель лише сортує. Перемкнеться сама, коли обжене.\n")
+	}
 	if len(runs) > 1 {
 		first := runs[len(runs)-1]
 		var fm mlRunMetrics

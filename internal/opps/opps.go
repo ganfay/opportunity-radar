@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -155,10 +156,14 @@ func (s *Service) AutoSkip(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		var m struct {
-			Status   string `json:"Status"`
-			Deadline string `json:"Deadline"`
+			Status      string `json:"Status"`
+			Deadline    string `json:"Deadline"`
+			DeadlineEnd string `json:"Deadline end"` // a date range: open until its end
 		}
 		_ = json.Unmarshal([]byte(meta), &m)
+		if m.DeadlineEnd != "" {
+			m.Deadline = m.DeadlineEnd
+		}
 		switch {
 		case strings.EqualFold(m.Status, "Closed"):
 			skips = append(skips, skip{id, "auto: closed in source"})
@@ -396,10 +401,10 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	for _, src := range in.Sources {
 		var hash, u, body, meta string
 		var gone sql.NullString
-		var linked int64
+		var linkedList string
 		err := tx.QueryRowContext(ctx, `SELECT content_hash, gone_at, url, body, meta,
-			COALESCE((SELECT opportunity_id FROM opportunity_sources s WHERE s.raw_item_id = raw_items.id ORDER BY opportunity_id LIMIT 1), 0)
-			FROM raw_items WHERE id = ?`, src.RawItemID).Scan(&hash, &gone, &u, &body, &meta, &linked)
+			COALESCE((SELECT group_concat(opportunity_id) FROM opportunity_sources s WHERE s.raw_item_id = raw_items.id), '')
+			FROM raw_items WHERE id = ?`, src.RawItemID).Scan(&hash, &gone, &u, &body, &meta, &linkedList)
 		if errors.Is(err, sql.ErrNoRows) {
 			p = append(p, fmt.Sprintf("raw_item_id %d does not exist", src.RawItemID))
 			continue
@@ -413,12 +418,24 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		if gone.Valid {
 			p = append(p, fmt.Sprintf("raw_item_id %d is gone from the source", src.RawItemID))
 		}
-		if linked != 0 {
+		// One post may hold several opportunities, so it may already have cards.
+		// No opportunity_id: update its only card (an edited post), or, with
+		// not_duplicate, add another card from the same post.
+		if linkedList != "" {
+			var linked []int64
+			for _, f := range strings.Split(linkedList, ",") {
+				if id, err := strconv.ParseInt(f, 10, 64); err == nil {
+					linked = append(linked, id)
+				}
+			}
 			switch {
-			case target == 0:
-				target = linked
-			case target != linked:
-				p = append(p, fmt.Sprintf("raw_item_id %d already belongs to opportunity %d: pass opportunity_id %d", src.RawItemID, linked, linked))
+			case target == 0 && !in.NotDuplicate && len(linked) == 1:
+				target = linked[0]
+			case target == 0 && !in.NotDuplicate:
+				p = append(p, fmt.Sprintf("raw_item_id %d already has cards %s: pass opportunity_id to update one of them, "+
+					"or not_duplicate=true if this is another opportunity from the same post", src.RawItemID, linkedList))
+			case target != 0 && !in.NotDuplicate && !slices.Contains(linked, target):
+				p = append(p, fmt.Sprintf("raw_item_id %d belongs to card(s) %s, not %d", src.RawItemID, linkedList, target))
 			}
 		}
 		haystack = append(haystack, u, body)
@@ -498,7 +515,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 		}
 		if fit < MinCardFit && !mlActive(ctx, tx) { // kept for metrics and feedback, never shown (the model decides once it exists)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'skipped', ?, ?)`,
-				target, fmt.Sprintf("source: auto: fit < %d", MinCardFit), now); err != nil {
+				target, autoFitReason, now); err != nil {
 				return res, err
 			}
 			res.Notes = append(res.Notes, fmt.Sprintf("fit below %d: card saved but hidden from the digest", MinCardFit))
@@ -510,6 +527,13 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 			event_start = ?, event_end = ?, paid = ?, min_year = ?, language = ?, effort = ?, tags = ?, facts_at = ?, updated_at = ?
 			WHERE id = ?`, append(fields, target)...); err != nil {
 			return res, err
+		}
+		if !mlActive(ctx, tx) { // the fit floor follows the new score both ways
+			if note, err := s.refloor(ctx, tx, target, fit, now); err != nil {
+				return res, err
+			} else if note != "" {
+				res.Notes = append(res.Notes, note)
+			}
 		}
 	}
 	for _, src := range in.Sources {
@@ -525,6 +549,29 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	}
 	res.OpportunityID, res.FitScore = target, fit
 	return res, nil
+}
+
+// autoFitReason marks a card hidden by the fit floor, not by the student.
+var autoFitReason = fmt.Sprintf("source: auto: fit < %d", MinCardFit)
+
+// refloor re-applies the fit floor after an update: a card re-scored below it is
+// hidden (if the student has not acted on it), one re-scored above it comes back.
+func (s *Service) refloor(ctx context.Context, tx *sql.Tx, id int64, fit int, now string) (string, error) {
+	var status, reason string
+	err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(reason, '') FROM status_events
+		WHERE opportunity_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, id).Scan(&status, &reason)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case fit < MinCardFit && (status == "new" || status == "seen"):
+		_, err = tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'skipped', ?, ?)`, id, autoFitReason, now)
+		return fmt.Sprintf("fit below %d: card hidden from the digest", MinCardFit), err
+	case fit >= MinCardFit && status == "skipped" && reason == autoFitReason:
+		_, err = tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'new', 'auto: fit raised', ?)`, id, now)
+		return fmt.Sprintf("fit now %d: card is back in the digest", fit), err
+	}
+	return "", nil
 }
 
 // normTitle keeps letters and digits only, lowercased: "PM Mission від RetroStyle!" -> "pmmissionвідretrostyle".

@@ -7,3 +7,11 @@ secrets*.json
 /radar
 .venv/
 __pycache__/
+# OAuth client/token, models, charts, local notes
+google-*.json
+*.joblib
+models/
+*.png
+*.sqlite*
+goals.md
+docs/ML_PLAN.md

@@ -10,9 +10,11 @@ import (
 )
 
 // The model lives in ml/ (Python): it writes ml_scores (P per card) and ml_runs
-// (threshold + metrics). Once a run exists, the digest is chosen by the model:
-// fresh cards with P >= threshold are shown, the rest are hidden, and a few hidden
-// ones still go out as 🎲 so we learn what the model misses.
+// (threshold, metrics, mode). train.py measures the model on held-out cards (nested cross-validation) and
+// sets mode "model" only if it beats the plain rule "hide fit < MinCardFit": then
+// fresh cards with P >= threshold are shown. In mode "rule" the rule hides and the
+// model only orders. Either way a few hidden cards go out as 🎲, so we learn what
+// the filter misses.
 
 // ExploreShare of the hidden fresh cards go out as 🎲 (at least 1 when any is hidden).
 const (
@@ -28,6 +30,61 @@ type MLRun struct {
 	Metrics   json.RawMessage `json:"metrics"`
 	At        string          `json:"created_at"`
 }
+
+// UsesModel: the held-out check showed the model beats the rule. Old runs
+// (before that check existed) do not say so, and fall back to the rule.
+func (r *MLRun) UsesModel() bool {
+	var m struct {
+		Mode string `json:"mode"`
+	}
+	_ = json.Unmarshal(r.Metrics, &m)
+	return m.Mode == "model"
+}
+
+// Policy decides what the digest hides.
+type Policy struct {
+	UseModel  bool
+	Threshold float64
+}
+
+// PolicyOf: the policy of a run; nil = no model, the rule alone.
+func PolicyOf(r *MLRun) Policy {
+	if r == nil {
+		return Policy{}
+	}
+	return Policy{UseModel: r.UsesModel(), Threshold: r.Threshold}
+}
+
+// Hides: below the model threshold (mode "model", scored card), else below the fit floor.
+func (p Policy) Hides(c Card) bool {
+	if p.UseModel && c.P >= 0 {
+		return c.P < p.Threshold
+	}
+	return c.FitScore < MinCardFit
+}
+
+// rank: scored cards by P, unscored ones (score.py failed) after them by fit:
+// the two scales are not comparable.
+func rank(cs []Card) {
+	sort.SliceStable(cs, func(i, j int) bool {
+		a, b := cs[i], cs[j]
+		if (a.P >= 0) != (b.P >= 0) {
+			return a.P >= 0
+		}
+		if a.P >= 0 {
+			return a.P > b.P
+		}
+		return a.FitScore > b.FitScore
+	})
+}
+
+// freshWhere: new, never shown, deadline not passed, not answered in /label or 🎲.
+// A status label (e.g. "#id пізніше", which brings a card back) does not count.
+const freshWhere = `WHERE COALESCE(st.status, 'new') = 'new'
+		AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)
+		AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.opportunity_id = o.id AND l.origin <> 'status'
+			AND l.id = (SELECT MAX(x.id) FROM labels x WHERE x.opportunity_id = o.id))
+		AND (o.deadline IS NULL OR o.deadline >= ?)`
 
 type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -69,39 +126,30 @@ func (s *Service) LatestMLRun(ctx context.Context) (*MLRun, error) {
 	return &rs[0], nil
 }
 
-// ModelPick is the model's choice among fresh cards.
+// ModelPick is the filter's choice among fresh cards.
 type ModelPick struct {
-	Show    []Card // P >= threshold (or not scored yet and fit >= MinCardFit), best first, max DigestMaxNew
+	Show    []Card // not hidden by the policy, best first, max DigestMaxNew
 	Explore []Card // 🎲: random hidden ones
 	Hidden  int    // hidden and not explored
-	Waiting int    // above the threshold but over DigestMaxNew: next digest
+	Waiting int    // shown but over DigestMaxNew: next digest
 }
 
-// PickFresh splits fresh cards (never shown, untouched, deadline not passed) by the model.
-func (s *Service) PickFresh(ctx context.Context, threshold float64, rnd *rand.Rand) (ModelPick, error) {
+// PickFresh splits fresh cards by the policy.
+func (s *Service) PickFresh(ctx context.Context, pol Policy, rnd *rand.Rand) (ModelPick, error) {
 	var mp ModelPick
-	cs, err := s.cards(ctx, `WHERE COALESCE(st.status, 'new') = 'new'
-		AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)
-		AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.opportunity_id = o.id) -- already answered in /label
-		AND (o.deadline IS NULL OR o.deadline >= ?)`, s.today())
+	cs, err := s.cards(ctx, freshWhere, s.today())
 	if err != nil {
 		return mp, err
 	}
-	score := func(c Card) float64 {
-		if c.P >= 0 {
-			return c.P
-		}
-		return float64(c.FitScore) / 100 // not scored yet: Gemini's fit
-	}
 	var show, hidden []Card
 	for _, c := range cs {
-		if (c.P >= 0 && c.P >= threshold) || (c.P < 0 && c.FitScore >= MinCardFit) {
-			show = append(show, c)
-		} else {
+		if pol.Hides(c) {
 			hidden = append(hidden, c)
+		} else {
+			show = append(show, c)
 		}
 	}
-	sort.SliceStable(show, func(i, j int) bool { return score(show[i]) > score(show[j]) })
+	rank(show)
 	if len(show) > DigestMaxNew {
 		mp.Waiting = len(show) - DigestMaxNew
 		show = show[:DigestMaxNew]
@@ -119,17 +167,12 @@ func (s *Service) PickFresh(ctx context.Context, threshold float64, rnd *rand.Ra
 	return mp, nil
 }
 
-// HiddenForReview: up to n fresh cards from the last `days` days that the model
-// hides (P < threshold), never labeled, highest P first (the closest calls). For the
-// weekly "сховані — точно?" section; exclude = cards already in this digest.
-func (s *Service) HiddenForReview(ctx context.Context, threshold float64, days, n int, exclude []int64) ([]Card, error) {
+// HiddenForReview: up to n fresh cards from the last `days` days that the policy
+// hides, highest P first (the closest calls). For the weekly "сховані — точно?"
+// section; exclude = cards already in this digest.
+func (s *Service) HiddenForReview(ctx context.Context, pol Policy, days, n int, exclude []int64) ([]Card, error) {
 	since := s.now().AddDate(0, 0, -days).UTC().Format("2006-01-02T15:04:05Z")
-	cs, err := s.cards(ctx, `WHERE COALESCE(st.status, 'new') = 'new'
-		AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)
-		AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.opportunity_id = o.id)
-		AND (o.deadline IS NULL OR o.deadline >= ?) AND o.created_at >= ?
-		AND ms.p IS NOT NULL AND ms.p < ?
-		ORDER BY ms.p DESC`, s.today(), since, threshold)
+	cs, err := s.cards(ctx, freshWhere+` AND o.created_at >= ?`, s.today(), since)
 	if err != nil {
 		return nil, err
 	}
@@ -139,9 +182,13 @@ func (s *Service) HiddenForReview(ctx context.Context, threshold float64, days, 
 	}
 	var out []Card
 	for _, c := range cs {
-		if !skip[c.ID] && len(out) < n {
+		if !skip[c.ID] && pol.Hides(c) {
 			out = append(out, c)
 		}
+	}
+	rank(out)
+	if len(out) > n {
+		out = out[:n]
 	}
 	return out, nil
 }

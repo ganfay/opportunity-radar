@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -67,8 +68,9 @@ func newBot(st *store.Store) (*bot, error) {
 		return nil, err
 	}
 	chatID, err := strconv.ParseInt(chatSecret.Value(), 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("TG_CHAT_ID must be a number")
+	if err != nil || chatID <= 0 {
+		// private chat only: its id is the owner's user id. A group id would let every member steer the bot.
+		return nil, fmt.Errorf("TG_CHAT_ID must be your private chat id (a positive number)")
 	}
 	svc, err := newService(st)
 	if err != nil {
@@ -90,14 +92,15 @@ func (b *bot) offset(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
-// mine: a text message from the owner's chat.
+// mine: a text message from the owner, in the owner's private chat
+// (in a private chat the chat id is the user id).
 func (b *bot) mine(m *telegram.Message) bool {
-	return m != nil && m.Text != "" && m.Chat.ID == b.chatID
+	return m != nil && m.Text != "" && m.Chat.ID == b.chatID && m.From != nil && m.From.ID == b.chatID
 }
 
 // reply handles one message. ok = false when it was not from the owner's chat.
 func (b *bot) reply(ctx context.Context, m *telegram.Message, quote bool) (text string, applied, ok bool) {
-	if m == nil || m.Text == "" || m.Chat.ID != b.chatID {
+	if !b.mine(m) {
 		return "", false, false
 	}
 	parsed := telegram.Parse(m.Text)
@@ -131,6 +134,10 @@ func tgSync(ctx context.Context, st *store.Store) error {
 	handled, ignored := 0, 0
 	var replies []string
 	for _, u := range ups {
+		if u.Callback != nil { // a button tap: handle it here too, or it is lost with the offset
+			b.callback(ctx, u.Callback)
+			handled++
+		}
 		if u.Message != nil && u.Message.Text != "" {
 			if b.mine(u.Message) && isLabelCmd(u.Message) {
 				if err := b.labelSend(ctx); err != nil {
@@ -461,7 +468,8 @@ func humanDate(d string) string {
 	}
 	now := time.Now()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-	switch int(t.Sub(today).Hours() / 24) {
+	// whole calendar days (rounded: a DST day is 23 or 25 hours long)
+	switch int(math.Round(t.Sub(today).Hours() / 24)) {
 	case 0:
 		return "сьогодні"
 	case 1:

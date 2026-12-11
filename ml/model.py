@@ -80,24 +80,61 @@ def out_of_fold(df: pd.DataFrame, repeats: int = 4, seed: int = 0) -> np.ndarray
     return total / count
 
 
-def pick_threshold(y: np.ndarray, p: np.ndarray) -> float:
-    """Below the lowest-scored wanted item, with a margin: recall 1.0 on known data."""
-    if y.sum() == 0:
+def pick_threshold(y: np.ndarray, p: np.ndarray, card: np.ndarray | None = None) -> float:
+    """Below the lowest-scored wanted CARD, with a margin.
+
+    Only cards count: raw posts are never scored in production, and their scores are
+    low by construction (no fit, no type), so one wanted raw post would pull the
+    threshold to the floor and switch the filter off.
+    """
+    if card is None:
+        card = np.ones(len(y), dtype=bool)
+    wanted = p[(y == 1) & card]
+    if len(wanted) == 0:
         return THRESHOLD_MIN
-    thr = float(p[y == 1].min()) * THRESHOLD_MARGIN
+    thr = float(wanted.min()) * THRESHOLD_MARGIN
     return float(min(max(thr, THRESHOLD_MIN), THRESHOLD_MAX))
 
 
-def metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict:
-    shown = p >= threshold
+def shown_metrics(y: np.ndarray, shown: np.ndarray, p: np.ndarray | None = None) -> dict:
     tp = int((shown & (y == 1)).sum())
     pos = int(y.sum())
+    both = p is not None and 0 < pos < len(y)
     return {
         "n": int(len(y)), "positives": pos, "shown": int(shown.sum()),
         "recall": tp / pos if pos else None,
         "precision": tp / int(shown.sum()) if shown.sum() else None,
-        "accuracy": float((shown == (y == 1)).mean()),
-        "pr_auc": float(average_precision_score(y, p)) if 0 < pos < len(y) else None,
-        "brier": float(brier_score_loss(y, np.clip(p, 0, 1))) if 0 < pos < len(y) else None,
+        "accuracy": float((shown == (y == 1)).mean()) if len(y) else None,
+        "pr_auc": float(average_precision_score(y, p)) if both else None,
+        "brier": float(brier_score_loss(y, np.clip(p, 0, 1))) if both else None,
         "missed": int(((~shown) & (y == 1)).sum()),
     }
+
+
+def metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict:
+    return shown_metrics(y, p >= threshold, p)
+
+
+def nested_eval(df: pd.DataFrame, repeats: int = 2, seed: int = 0) -> dict:
+    """Honest threshold metrics, on cards only.
+
+    Recall measured with the same scores the threshold was picked on is 1.0 by
+    construction. Here each outer training part picks its own threshold (from its
+    inner out-of-fold scores), and the outer test cards, never seen by either the
+    model or the threshold, are judged with it. Counts are pooled over all folds.
+    """
+    X, y = features(df), df["label"].to_numpy()
+    card = (df["kind"] == "card").to_numpy()
+    ys, shown, thrs = [], [], []
+    for train, test in RepeatedStratifiedKFold(n_splits=5, n_repeats=repeats, random_state=seed).split(X, y):
+        inner = out_of_fold(df.iloc[train].reset_index(drop=True), repeats=1, seed=seed)
+        thr = pick_threshold(y[train], inner, card[train])
+        p = make_model().fit(X.iloc[train], y[train]).predict_proba(X.iloc[test])[:, 1]
+        keep = card[test]
+        ys.append(y[test][keep])
+        shown.append(p[keep] >= thr)
+        thrs.append(thr)
+    out = shown_metrics(np.concatenate(ys), np.concatenate(shown))
+    out["repeats"] = repeats
+    out["threshold_range"] = [float(min(thrs)), float(max(thrs))]
+    return out

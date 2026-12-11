@@ -28,7 +28,12 @@ type DigestStatus struct {
 
 func (s *Service) slot() (key, name string) {
 	now := s.now().Local()
-	day := now.Add(-MorningHour * time.Hour) // the radar day starts at 08:00
+	// the radar day starts at 08:00 local: before that it is still yesterday. Calendar
+	// arithmetic, not now.Add(-8h): on DST change days 8 real hours are 7 or 9 on the clock.
+	day := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
+	if now.Hour() < MorningHour {
+		day = day.AddDate(0, 0, -1)
+	}
 	name = "morning"
 	if h := now.Hour(); h >= EveningHour || h < MorningHour {
 		name = "evening"

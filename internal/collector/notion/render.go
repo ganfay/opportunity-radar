@@ -15,16 +15,25 @@ type dbRef struct {
 	ViewID       string
 }
 
+const maxRenderDepth = 64
+
 // render walks the page tree in reading order and turns blocks into
 // markdown-ish lines. Child pages become one line; databases are returned
 // separately so the collector can query their rows.
 func (p *Page) render() (lines []line, dbs []dbRef) {
+	// seen + level guard: the recordMap comes from the network; a cyclic or very deep
+	// block graph must not overflow the stack (a fatal error skips the loud-failure alert)
+	seen := map[string]bool{}
+	level := 0
 	var walk func(id string, depth int, root bool)
 	walk = func(id string, depth int, root bool) {
 		b := p.Blocks[id]
-		if b == nil || !b.alive() {
+		if b == nil || !b.alive() || seen[id] || level >= maxRenderDepth {
 			return
 		}
+		seen[id] = true
+		level++
+		defer func() { level-- }()
 		if !root {
 			switch b.Type {
 			case "collection_view", "collection_view_page":

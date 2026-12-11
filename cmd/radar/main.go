@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +69,9 @@ func newNotion(logf func(string, ...any)) (collector.Collector, error) {
 	if site == "" {
 		return nil, fmt.Errorf("RADAR_NOTION_SITE is not set (see .env.example)")
 	}
+	if !notionSite.MatchString(site) {
+		return nil, fmt.Errorf("RADAR_NOTION_SITE: must look like https://name.notion.site")
+	}
 	targets, err := notion.ParseTargets(os.Getenv("RADAR_NOTION_PAGES"))
 	if err != nil {
 		return nil, fmt.Errorf("RADAR_NOTION_PAGES: %w", err)
@@ -76,6 +80,11 @@ func newNotion(logf func(string, ...any)) (collector.Collector, error) {
 	c.Log = logf
 	return c, nil
 }
+
+var (
+	slackWorkspace = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	notionSite     = regexp.MustCompile(`^https://[a-z0-9][a-z0-9-]{0,62}\.notion\.site/?$`)
+)
 
 // envList splits a comma-separated setting.
 func envList(key string) []string {
@@ -120,6 +129,9 @@ func newSlack(logf func(string, ...any)) (*slack.Collector, error) {
 	channels := envList("RADAR_SLACK_CHANNELS")
 	if workspace == "" || len(channels) == 0 {
 		return nil, fmt.Errorf("RADAR_SLACK_WORKSPACE and RADAR_SLACK_CHANNELS must be set (see .env.example)")
+	}
+	if !slackWorkspace.MatchString(workspace) { // it becomes the host the token is sent to
+		return nil, fmt.Errorf("RADAR_SLACK_WORKSPACE: only the subdomain, like \"myteam\" (a-z, 0-9, -)")
 	}
 	return &slack.Collector{
 		Client:    slack.NewClient(workspace, tok, cookie),

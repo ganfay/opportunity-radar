@@ -2,8 +2,9 @@
 
 A personal radar for student opportunities (internships, grants, jobs, events, practice) that **learns
 what one student actually wants to see**. It reads the university's Slack, Notion site and mail, turns
-posts into structured cards with an LLM, and a small ML model decides what goes into the Telegram digest.
-Every tap in the bot is a training label, and the model retrains every night.
+posts into structured cards with an LLM, and a filter decides what goes into the Telegram digest: a plain
+fit rule now, a small ML model once it measurably beats that rule. Every tap in the bot is a training
+label, and the model retrains every night.
 
 North Star metric: **real applications per month**, not "how many posts were found".
 
@@ -14,16 +15,18 @@ North Star metric: **real applications per month**, not "how many posts were fou
 
 - ~650 posts collected from 3 sources in 2.5 weeks → 98 cards → **one application turned into a real win**
   (a scholarship card led to a successful financial-aid request).
-- With 98 labels, the old rule (Gemini fit ≥ 40, top 5) showed only **56%** of the cards the student
-  wanted: it missed 11 of 25, including internships at Netflix and Waterloo. The model is tuned so that
-  **recall = 1.00** on labels it has not seen (no wanted card is hidden). Precision is 0.34 for now and
-  is the number that has to grow with more labels.
+- With 98 labels (92 cards), the old digest rule (Gemini fit ≥ 40, top 5) showed only **56%** of the
+  cards the student wanted: it missed 11 of 25, including internships at Netflix and Waterloo.
+- The model is **not better than a plain rule yet**, so the rule filters and the model only orders the
+  digest. Measured on cards that neither the model nor its threshold saw (nested cross-validation):
 
-| Policy (98 labels, held-out) | Recall | Precision | Accuracy |
+| Policy (92 labeled cards, held-out) | Recall | Precision | Cards shown |
 |---|---|---|---|
-| Old digest: fit ≥ 40, top 5 | 0.56 | 0.61 | 0.80 |
-| Model, threshold for recall 1.0 | **1.00** | 0.34 | 0.50 |
+| Old digest: fit ≥ 40, top 5 | 0.56 | 0.61 | 23 |
+| Rule: hide fit < 15 (**in use**) | **1.00** | 0.40 | 62 |
+| Model, threshold for recall 1.0 | 1.00 | 0.27 | all |
 
+The model switches itself on in the nightly run the day it keeps recall and beats the rule's precision.
 Accuracy is shown but never optimized: with ~25% wanted cards, "hide everything" scores 75% accuracy
 and misses everything.
 
@@ -52,7 +55,7 @@ flowchart LR
    that the post has not changed since it was read, that the link is copied from the source (not
    invented), and duplicates.
 3. **Model** (`ml/`, Python) scores each card: P(the student wants to see it).
-4. **Digest** (Go) twice a day: cards above the threshold (best first, max 8), cards in progress, and
+4. **Digest** (Go) twice a day: cards the filter keeps (best first, max 8), cards in progress, and
    deadline reminders. A tap on a card puts its deadline into Google Calendar.
 
 ## The ML part
@@ -64,44 +67,57 @@ fit) are not labels. Labels come from:
 - every status change in the bot (`Так`, `Може`, `Ні` + reason, `#id подав` …);
 - `/label`: one card at a time, 👍 / 👎 / 🤷, plus a random sample of posts the LLM threw away. This
   measures what the LLM filter itself misses;
-- 🎲 cards: in every digest 1–2 cards the model would hide are still shown with 👍 / 👎 buttons.
-  Without this, a hidden card is never seen and its label never exists, so recall could not be
-  measured.
+- 🎲 cards: in every digest 1–2 random cards the filter would hide are still shown with 👍 / 👎
+  buttons. Without this, a hidden card is never seen and its label never exists, so recall could not
+  be measured. The weekly review of the closest hidden calls is stored apart (`origin = review`),
+  because it is not a random sample.
 
 **Model.** Logistic regression over character n-gram TF-IDF of the card text (Ukrainian + English,
 typos), the card type and the LLM's fit score as one feature. It is a simple model because there are
 ~100 labels, and its weights can be read.
 
-**Threshold.** It comes from out-of-fold scores: the lowest score a wanted card got from a model that
-never saw it, times 0.8. That gives recall 1.0 on known data, and the 🎲 cards check it on new data.
+**Threshold.** The lowest out-of-fold score a wanted *card* got, times 0.8. Raw posts are left out:
+they are never scored in production, and one wanted raw post would pull the threshold to the floor.
 
 **Facts.** Besides the card, the LLM extracts plain facts: is it paid, the lowest year of study, language,
 effort (one-off / part-time / full-time), topic tags. They are one-hot / bag-of-tags features. Older
 cards get them through the `cards_without_facts` / `set_facts` MCP tools.
 
-**Honest evaluation.** Repeated stratified 5-fold, every item is scored by models that did not see it,
-and the same metrics are computed for the baselines (`ml/evaluate.py`). Each nightly run writes recall,
-precision, accuracy, PR-AUC and Brier score to `ml_runs`. `/ml` in the bot shows the latest run next
-to the first one, so it is visible whether the model gets better.
+**Evaluation.** A threshold picked on the same scores it is judged on gives recall 1.0 by construction,
+so it proves nothing (an early version of this project reported exactly that). Recall and precision
+come from nested cross-validation: each outer training part picks its own threshold from its inner
+out-of-fold scores, and only the outer test cards are counted. PR-AUC (no threshold) is out-of-fold.
+Each nightly run writes the metrics, the plain-rule baseline and the chosen mode to `ml_runs`; `/ml`
+and a weekly chart show the model next to the rule. The model file is tied to its run: score.py loads
+the version in `ml_runs` and checks its SHA-256 first (joblib files are pickles).
 
 ## Engineering notes
 
-- **Slack is read-only by construction.** The workspace hit its app limit, so the collector uses a
-  browser session. The client has an allowlist (`auth.test`, `conversations.list`,
+- **Slack is read-only by construction.** A personal-use client that reads channels the user is
+  already in, with the user's own session. The client has an allowlist (`auth.test`, `conversations.list`,
   `conversations.history`, `users.info`) and refuses any other method before the network.
   `conversations.history` never marks channels as read.
 - **Unofficial Notion API, loud failures.** The collector uses the JSON endpoints that the public page
   itself calls, instead of a headless browser (first run ≈ 10 s, then ≈ 3 s). Every watched part is
   counted: a layout change gives 0 items and an alert, not silence. Items are marked gone only after a
   healthy run.
-- **Prompt injection.** Post text is data. The LLM step only has the radar's MCP tools, every tool
-  input is validated by code, and SQLite `CHECK` constraints are the last line of defense.
+- **Prompt injection.** Post text is data. The radar's MCP server gives the LLM only extraction tools
+  (read posts, save / skip, facts) and read-only views; statuses, labels, reminders and digest state
+  change only through the owner's taps in the bot. Every tool input is validated by code, card links
+  must appear in the source post, the LLM's free note is HTML-escaped (no links), and SQLite `CHECK`
+  constraints are the last line of defense. The agent IDE that runs the LLM can expose other tools of
+  its own; the daily prompt forbids them, but that is a prompt, not a sandbox: a local extractor
+  (see next steps) removes this.
+- **Privacy.** Post text, including Slack authors' names and the owner's mail, goes to a cloud LLM
+  for extraction. The goals the LLM scores against are a small local file, not a personal notes
+  vault.
 - **Secrets.** One file outside git, refused if its mode is wider than `0600`. `Secret` prints as `***`
   in `fmt` and JSON, and errors name keys, never values. Google OAuth uses PKCE with a loopback
   redirect; mail scope is `gmail.readonly`.
 - **One failing source never blocks the others.** Exit code `2` = alert, and alerts go into the digest.
-- **Bot:** long polling with backoff, only the owner's chat id is accepted (the bot is public), and the
-  update offset is saved after every update, so a crash never applies a message twice.
+- **Bot:** long polling with backoff. Only the owner's private chat and user id are accepted (the bot
+  is public; group ids are refused at start), and the update offset is saved after every update, so a
+  crash never applies a message twice. Long digests are split under Telegram's limit.
 - Tests: Go (`go test ./...`): collectors with fake servers, validation, labels, model selection,
   secrets; Python scripts run on the real DB read-only.
 
@@ -148,13 +164,13 @@ internal/mcp/         small dependency-free MCP server (stdio JSON-RPC)
 internal/google/      OAuth (PKCE), Calendar
 ml/                   Python model: dataset, evaluate, train, score
 deploy/systemd/       bot service, nightly retrain timer
-docs/ML_PLAN.md       ML plan and decisions (Ukrainian)
 ```
 
 ## Status and next steps
 
 - [x] Slack, Notion, Gmail collectors · LLM normalizer via MCP · Telegram bot with buttons · Calendar
-- [x] Labels from every tap, `/label`, model-chosen digest, 🎲 exploration, nightly retrain, `/ml`
+- [x] Labels from every tap, `/label`, 🎲 exploration, nightly retrain, `/ml`; the model filters only once
+  it beats the rule on held-out cards
 - [x] The LLM extracts facts (paid, year of study, language, effort, tags) that feed the model; it no longer tunes
   scores to feedback. Its fit score stays as one feature because, with ~100 labels, text alone is weaker
 - [x] Weekly chart of recall / precision in Telegram; weekly review of the closest hidden cards

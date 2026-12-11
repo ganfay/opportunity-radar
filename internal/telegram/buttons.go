@@ -28,6 +28,15 @@ func markup(kb [][]Button) map[string]any {
 
 // SendKB sends one HTML message (max 4096 chars) with inline buttons and returns its id.
 func (c *Client) SendKB(ctx context.Context, chatID int64, html string, kb [][]Button, silent bool) (int64, error) {
+	// Over Telegram's 4096 limit: earlier parts go as plain messages (split at line
+	// breaks, so tags opened on a line stay whole), the buttons go with the last one.
+	parts := chunks(html, 4000)
+	for _, part := range parts[:len(parts)-1] {
+		if err := c.Send(ctx, chatID, part, 0, silent); err != nil {
+			return 0, err
+		}
+	}
+	html = parts[len(parts)-1]
 	var m Message
 	err := c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": html, "parse_mode": "HTML",
 		"link_preview_options": map[string]any{"is_disabled": true}, "disable_notification": silent,

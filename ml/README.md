@@ -1,7 +1,6 @@
 # ml/ — the model that learns what the owner wants to see
 
 Python (uv). Go writes `labels`; Python reads the DB read-only and (from phase 3) writes `ml_scores` / `ml_runs`.
-Plan and phases: `../docs/ML_PLAN.md`.
 
 ```bash
 cd ml

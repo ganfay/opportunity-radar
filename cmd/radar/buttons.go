@@ -105,12 +105,20 @@ func (b *bot) toCalendar(ctx context.Context, id int64) string {
 		fmt.Fprintln(os.Stderr, "tg: calendar:", err)
 		return "\n⚠️ календар: " + html.EscapeString(clip(err.Error(), 100))
 	}
+	// each created event is saved at once: if the next one fails, "Ні" can still delete it
+	// and a retry does not create it twice
+	keep := func(ev string) error {
+		ids = append(ids, ev)
+		return b.svc.SetCalendarEvent(ctx, id, strings.Join(ids, ","))
+	}
 	if c.EventStart != "" {
 		ev, err := b.gcal.AddEvent(ctx, google.Event{Title: "📍 " + c.Title, Start: c.EventStart, End: c.EventEnd, Description: desc})
 		if err != nil {
 			return fail(err)
 		}
-		ids = append(ids, ev)
+		if err := keep(ev); err != nil {
+			return fail(err)
+		}
 		lines = append(lines, "📅 подія "+eventWhen(c)+" — у календарі")
 	}
 	if c.Deadline != "" && !strings.HasPrefix(c.EventStart, c.Deadline) {
@@ -118,13 +126,12 @@ func (b *bot) toCalendar(ctx context.Context, id int64) string {
 		if err != nil {
 			return fail(err)
 		}
-		ids = append(ids, ev)
+		if err := keep(ev); err != nil {
+			return fail(err)
+		}
 		lines = append(lines, "📅 дедлайн "+dayDate(c.Deadline)+" — у календарі")
 	}
 	if len(ids) == 0 {
-		return ""
-	}
-	if err := b.svc.SetCalendarEvent(ctx, id, strings.Join(ids, ",")); err != nil {
 		return ""
 	}
 	return "\n" + strings.Join(lines, "\n")
@@ -169,7 +176,7 @@ func (b *bot) card(ctx context.Context, id int64) (opps.Card, error) {
 
 // callback handles a button tap. Only taps from the owner's chat count.
 func (b *bot) callback(ctx context.Context, q *telegram.CallbackQuery) {
-	if q.Message == nil || q.Message.Chat.ID != b.chatID {
+	if q.Message == nil || q.Message.Chat.ID != b.chatID || q.From.ID != b.chatID {
 		_ = b.tg.AnswerCallback(ctx, q.ID, "")
 		return
 	}
@@ -207,12 +214,16 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		return b.tg.Edit(ctx, b.chatID, msgID, cardView(c, note), kb)
 	}
 	switch parts[0] {
-	case "x": // 🎲 under the digest: a label only, the card status does not change
+	case "x": // 🎲 / weekly review under the digest: a label only, the card status does not change
 		if len(parts) < 3 || (parts[2] != "0" && parts[2] != "1") {
 			return "", fmt.Errorf("невідома кнопка")
 		}
 		l := int(parts[2][0] - '0')
-		if err := b.svc.SetLabelFrom(ctx, id, 0, &l, "explore"); err != nil {
+		origin := "explore" // random: an unbiased sample of what the filter hides
+		if len(parts) > 3 && parts[3] == "r" {
+			origin = "review" // the closest calls: not random
+		}
+		if err := b.svc.SetLabelFrom(ctx, id, 0, &l, origin); err != nil {
 			return "", err
 		}
 		if l == 1 {

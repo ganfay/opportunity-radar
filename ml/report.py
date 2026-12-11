@@ -32,11 +32,13 @@ def runs(db: Path) -> pd.DataFrame:
         df = pd.read_sql("SELECT n_labels, metrics, created_at FROM ml_runs ORDER BY id", con)
     if df.empty:
         return df
-    m = df["metrics"].map(lambda s: json.loads(s)["model"])
-    df["recall"] = m.map(lambda x: x.get("recall"))
-    df["precision"] = m.map(lambda x: x.get("precision"))
+    js = df["metrics"].map(json.loads)
+    df["recall"] = js.map(lambda x: x["model"].get("recall"))
+    df["precision"] = js.map(lambda x: x["model"].get("precision"))
+    df["rule_precision"] = js.map(lambda x: x.get("baseline", {}).get("hide_fit_lt_15", {}).get("precision"))
     df["day"] = pd.to_datetime(df["created_at"], utc=True).dt.tz_convert("Europe/Kyiv").dt.date
-    return df.groupby("day").last().reset_index()  # one point per day: its last run
+    # one point per day: its last run, as a whole row (not the last non-null per column)
+    return df.drop_duplicates("day", keep="last").reset_index(drop=True)
 
 
 def style(ax) -> None:
@@ -66,7 +68,7 @@ def main() -> None:
                                       facecolor=SURFACE, sharex=True)
     fig.subplots_adjust(left=0.08, right=0.84, top=0.82, bottom=0.08, hspace=0.25)
     fig.text(0.08, 0.955, "Чи вчиться модель радара", fontsize=14, color=TEXT, weight="bold")
-    fig.text(0.08, 0.905, "Перевірка на мітках, яких модель не бачила · одна точка = останнє навчання дня\n"
+    fig.text(0.08, 0.905, "Перевірка на картках, яких ні модель, ні поріг не бачили · одна точка = останнє навчання дня\n"
              "recall — з того, що ти хотів, скільки показано · precision — з показаного, скільки тобі цікаве",
              fontsize=9, color=TEXT2, va="top", linespacing=1.5)
 
@@ -78,6 +80,11 @@ def main() -> None:
         # direct label at the line end: name + latest value (no legend needed)
         top.annotate(f"{name} {y.iloc[-1]:.2f}", (x[-1], y.iloc[-1]), xytext=(10, 0), textcoords="offset points",
                      va="center", fontsize=10, color=TEXT)
+    rule = df["rule_precision"].astype(float)
+    if rule.notna().any():  # the bar the model must beat
+        top.plot(x, rule, color=TEXT2, linewidth=1.2, linestyle="--")
+        top.annotate(f"правило fit<15 {rule.iloc[-1]:.2f}", (x[-1], rule.iloc[-1]), xytext=(10, -12),
+                     textcoords="offset points", va="center", fontsize=8.5, color=TEXT2)
     top.set_ylim(0, 1.05)
     top.set_yticks([0, 0.25, 0.5, 0.75, 1])
 
