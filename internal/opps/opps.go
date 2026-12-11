@@ -46,7 +46,7 @@ func (e *ValidationError) Error() string {
 
 type Service struct {
 	DB *sql.DB
-	// AdultFrom is the date (YYYY-MM-DD) the user reaches the age limit. Empty disables the age rule.
+	// AdultFrom is the date (YYYY-MM-DD) from which age-limited ("18+") cards are no longer capped. Empty disables the age rule.
 	AdultFrom string
 	Now       func() time.Time
 }
