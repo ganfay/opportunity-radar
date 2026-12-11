@@ -87,7 +87,7 @@ The workspace is at its 10/10 app limit, so it uses the browser session: token `
   `conversations.history`, `users.info`); any other method is refused before the network.
   `conversations.history` does not change read state, so channels never get marked as read.
 - Every run re-reads the last 14 days of the watched channels (default `channel-a`, `students`, `general`, `event`,
-  `channel-b`, `channel-c`; override with `RADAR_SLACK_CHANNELS=a,b`). No cursor state;
+  `channel-b`, `channel-c`, `channel-d`; override with `RADAR_SLACK_CHANNELS=a,b`). No cursor state;
   the content hash finds new/edited messages. Slack runs are not snapshots, so nothing is marked gone.
 - Unchanged messages reuse the stored body, so user names are resolved only for new messages.
 - Dead session (`invalid_auth` etc.) → alert "log in again"; missing channel → alert; 0 messages in
