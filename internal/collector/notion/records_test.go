@@ -102,3 +102,16 @@ func TestRowMeta(t *testing.T) {
 func props(title string) map[string]json.RawMessage {
 	return map[string]json.RawMessage{"title": json.RawMessage(title)}
 }
+
+func TestParseTargets(t *testing.T) {
+	ts, err := ParseTargets(" Можливості=aaa ; Jobs for Students=bbb:rows;")
+	if err != nil || len(ts) != 2 || ts[0] != (Target{Name: "Можливості", PageID: "aaa"}) ||
+		ts[1] != (Target{Name: "Jobs for Students", PageID: "bbb", ExpectRows: true}) {
+		t.Fatalf("got %+v %v", ts, err)
+	}
+	for _, bad := range []string{"", "no-equals", "=id", "name="} {
+		if _, err := ParseTargets(bad); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}

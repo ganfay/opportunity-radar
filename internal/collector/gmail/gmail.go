@@ -17,10 +17,19 @@ import (
 	"github.com/ganfay/opportunity-radar/internal/google"
 )
 
-// DefaultQuery: KSE senders, last 3 days, not sent by the student, without study
-// routine (Moodle reminders, deadlines of homework, calendar invitations): those are
-// never opportunities, so they are cut here instead of costing AI tokens.
-const DefaultQuery = `from:example.edu newer_than:3d -from:me -in:chats ` +
+// DefaultQuery: senders from the domain (if any), last 3 days, not sent by the
+// student, without study routine (Moodle reminders, homework deadlines, calendar
+// invitations): those are never opportunities, so they are cut here instead of
+// costing AI tokens.
+func DefaultQuery(domain string) string {
+	q := baseQuery
+	if domain != "" {
+		q = "from:" + domain + " " + q
+	}
+	return q
+}
+
+const baseQuery = `newer_than:3d -from:me -in:chats ` +
 	`-subject:"Moodle-Reminder" -subject:"Термін виконання" -subject:"Прострочено" ` +
 	`-subject:"Підтвердження подання" -subject:"Ви повинні виконати" ` +
 	`-subject:"Invitation:" -subject:"Updated invitation" -subject:"Accepted:" -subject:"Declined:" ` +
@@ -63,7 +72,7 @@ type message struct {
 func (c *Collector) Collect(ctx context.Context, _ collector.Prior) (collector.Result, error) {
 	q := c.Query
 	if q == "" {
-		q = DefaultQuery
+		q = DefaultQuery(c.G.Domain)
 	}
 	res := collector.Result{Counts: map[string]int{}}
 	var list struct {
@@ -83,7 +92,7 @@ func (c *Collector) Collect(ctx context.Context, _ collector.Prior) (collector.R
 			continue
 		}
 		res.Items = append(res.Items, toItem(msg))
-		res.Counts["kse mail"]++
+		res.Counts["mail"]++
 	}
 	return res, nil
 }

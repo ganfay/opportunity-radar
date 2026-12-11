@@ -1,4 +1,4 @@
-// Package notion collects items from the public KSE Student Development Office site.
+// Package notion collects items from a public Notion site (notion.site), page by page.
 package notion
 
 import (
@@ -10,8 +10,6 @@ import (
 	"github.com/ganfay/opportunity-radar/internal/collector"
 )
 
-const SDOBaseURL = "https://example.notion.site"
-
 // Target is one SDO sub-page we watch.
 type Target struct {
 	Name       string
@@ -19,11 +17,29 @@ type Target struct {
 	ExpectRows bool // page holds a database; 0 rows = alert
 }
 
-// DefaultTargets: ids found from the root "Напрямки" gallery on 2026-11-25.
-var DefaultTargets = []Target{
-	{Name: "Можливості", PageID: "00000000-0000-0000-0000-000000000001"},
-	{Name: "Jobs for Students", PageID: "00000000-0000-0000-0000-000000000002", ExpectRows: true},
-	{Name: "Студентська практика", PageID: "00000000-0000-0000-0000-000000000003"},
+// ParseTargets reads "Name=page-id;Other=page-id:rows" (RADAR_NOTION_PAGES).
+func ParseTargets(s string) ([]Target, error) {
+	var out []Target
+	for _, part := range strings.Split(s, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, id, ok := strings.Cut(part, "=")
+		name, id = strings.TrimSpace(name), strings.TrimSpace(id)
+		if !ok || name == "" || id == "" {
+			return nil, fmt.Errorf("notion pages: %q is not Name=page-id", part)
+		}
+		t := Target{Name: name, PageID: id}
+		if base, ok := strings.CutSuffix(id, ":rows"); ok {
+			t.PageID, t.ExpectRows = base, true
+		}
+		out = append(out, t)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("notion pages: none set")
+	}
+	return out, nil
 }
 
 type Collector struct {
@@ -32,8 +48,9 @@ type Collector struct {
 	Log     func(format string, args ...any)
 }
 
-func New() *Collector {
-	return &Collector{Client: NewClient(SDOBaseURL), Targets: DefaultTargets, Log: func(string, ...any) {}}
+// New watches the given pages of a public Notion site (e.g. https://name.notion.site).
+func New(site string, targets []Target) *Collector {
+	return &Collector{Client: NewClient(site), Targets: targets, Log: func(string, ...any) {}}
 }
 
 func (c *Collector) Name() string { return "notion" }
@@ -58,7 +75,7 @@ func (c *Collector) collectTarget(ctx context.Context, t Target, prior collector
 	sections := splitSections(t.Name, lines)
 	res.Counts[t.Name+"/sections"] = len(sections)
 	for _, s := range sections {
-		url := pageURL(t.PageID)
+		url := c.pageURL(t.PageID)
 		if s.ID != "intro" {
 			url += "#" + strings.ReplaceAll(s.ID, "-", "")
 		}
@@ -115,7 +132,7 @@ func (c *Collector) collectDatabase(ctx context.Context, t Target, spaceID strin
 			ExternalID: id,
 			Kind:       "notion_row",
 			Parent:     t.Name,
-			URL:        pageURL(row.ID),
+			URL:        c.pageURL(row.ID),
 			Title:      strings.TrimSpace(row.Title().Text),
 			Body:       body,
 			Meta:       meta,
@@ -188,4 +205,6 @@ func isClosed(meta map[string]any) bool {
 	return strings.EqualFold(s, "closed")
 }
 
-func pageURL(id string) string { return SDOBaseURL + "/" + strings.ReplaceAll(id, "-", "") }
+func (c *Collector) pageURL(id string) string {
+	return c.Client.BaseURL + "/" + strings.ReplaceAll(id, "-", "")
+}

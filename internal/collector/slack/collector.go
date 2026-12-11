@@ -13,9 +13,6 @@ import (
 	"github.com/ganfay/opportunity-radar/internal/collector"
 )
 
-// DefaultChannels: opportunity channels from the spec; confirm with `radar slack channels`.
-var DefaultChannels = []string{"channel-a", "students", "general", "event", "channel-b", "channel-c", "channel-d"}
-
 // Service messages that are never opportunities.
 var skipSubtypes = map[string]bool{
 	"channel_join": true, "channel_leave": true, "channel_topic": true, "channel_purpose": true,

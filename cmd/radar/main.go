@@ -62,10 +62,30 @@ func usage() error {
 	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | labels [backfill] | ml train|score|eval | mcp")
 }
 
-func newNotion(logf func(string, ...any)) collector.Collector {
-	c := notion.New()
+// newNotion: the public Notion site from RADAR_NOTION_SITE / RADAR_NOTION_PAGES.
+func newNotion(logf func(string, ...any)) (collector.Collector, error) {
+	site := strings.TrimSpace(os.Getenv("RADAR_NOTION_SITE"))
+	if site == "" {
+		return nil, fmt.Errorf("RADAR_NOTION_SITE is not set (see .env.example)")
+	}
+	targets, err := notion.ParseTargets(os.Getenv("RADAR_NOTION_PAGES"))
+	if err != nil {
+		return nil, fmt.Errorf("RADAR_NOTION_PAGES: %w", err)
+	}
+	c := notion.New(site, targets)
 	c.Log = logf
-	return c
+	return c, nil
+}
+
+// envList splits a comma-separated setting.
+func envList(key string) []string {
+	var out []string
+	for _, v := range strings.Split(os.Getenv(key), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // newGmail: the KSE inbox. Not logged in yet = (nil, nil), so "collect all" just skips it.
@@ -96,11 +116,11 @@ func newSlack(logf func(string, ...any)) (*slack.Collector, error) {
 	if err := checkSlackSecrets(tok.Value(), cookie.Value()); err != nil {
 		return nil, err
 	}
-	channels := slack.DefaultChannels
-	if v := os.Getenv("RADAR_SLACK_CHANNELS"); v != "" {
-		channels = strings.Split(v, ",")
+	workspace := strings.TrimSpace(os.Getenv("RADAR_SLACK_WORKSPACE"))
+	channels := envList("RADAR_SLACK_CHANNELS")
+	if workspace == "" || len(channels) == 0 {
+		return nil, fmt.Errorf("RADAR_SLACK_WORKSPACE and RADAR_SLACK_CHANNELS must be set (see .env.example)")
 	}
-	const workspace = "myteam"
 	return &slack.Collector{
 		Client:    slack.NewClient(workspace, tok, cookie),
 		Workspace: workspace,
@@ -196,6 +216,10 @@ func secretsCmd(sub string) error {
 }
 
 func run(args []string) error {
+	// One private file (secrets.env, 0600) holds secrets and RADAR_* settings.
+	if sec, err := secrets.Load(secrets.DefaultPath()); err == nil {
+		sec.ExportSettings()
+	}
 	fs := flag.NewFlagSet("radar", flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDBPath(), "SQLite file")
 	if err := fs.Parse(args); err != nil {
@@ -220,7 +244,11 @@ func run(args []string) error {
 		var alerted bool
 		switch fs.Arg(1) {
 		case "notion":
-			cs = append(cs, newNotion(logf))
+			nc, err := newNotion(logf)
+			if err != nil {
+				return err
+			}
+			cs = append(cs, nc)
 		case "slack":
 			sc, err := newSlack(logf)
 			if err != nil {
@@ -237,7 +265,12 @@ func run(args []string) error {
 			}
 			cs = append(cs, gc)
 		case "all":
-			cs = append(cs, newNotion(logf))
+			if nc, err := newNotion(logf); err != nil {
+				fmt.Fprintln(os.Stderr, "ALERT: notion not configured:", err)
+				alerted = true
+			} else {
+				cs = append(cs, nc)
+			}
 			if gc, err := newGmail(logf); err != nil {
 				fmt.Fprintln(os.Stderr, "ALERT: gmail:", err)
 				alerted = true

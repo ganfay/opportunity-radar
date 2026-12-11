@@ -32,9 +32,6 @@ var Scopes = []string{
 	"https://www.googleapis.com/auth/calendar.events",
 }
 
-// AllowedDomain: only the KSE account may be connected (the mail with all the opportunities).
-const AllowedDomain = "example.edu"
-
 const (
 	authURL  = "https://accounts.google.com/o/oauth2/v2/auth"
 	tokenURL = "https://oauth2.googleapis.com/token"
@@ -55,6 +52,7 @@ type tokenFile struct {
 // Client makes authorized calls to Google APIs.
 type Client struct {
 	Dir          string // folder with google-client.json and google-token.json
+	Domain       string // only an account of this domain may log in ("" = any); RADAR_GOOGLE_DOMAIN
 	HTTP         *http.Client
 	clientID     string
 	clientSecret string
@@ -89,7 +87,8 @@ func New(dir string) (*Client, error) {
 		return nil, fmt.Errorf("google-client.json: not a Desktop app client")
 	}
 	c := &Client{Dir: dir, HTTP: &http.Client{Timeout: 60 * time.Second},
-		clientID: cf.Installed.ClientID, clientSecret: cf.Installed.ClientSecret}
+		clientID: cf.Installed.ClientID, clientSecret: cf.Installed.ClientSecret,
+		Domain: strings.ToLower(strings.TrimSpace(os.Getenv("RADAR_GOOGLE_DOMAIN")))}
 	var tf tokenFile
 	if err := readPrivate(filepath.Join(dir, "google-token.json"), &tf); err == nil {
 		c.refresh = tf.RefreshToken
@@ -103,7 +102,7 @@ func (c *Client) LoggedIn() bool { return c.refresh != "" }
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
 // Login runs the browser consent flow on a loopback port and saves the refresh token.
-// It refuses any account outside AllowedDomain.
+// It refuses any account outside Domain (when set).
 func (c *Client) Login(ctx context.Context) (string, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -119,10 +118,12 @@ func (c *Client) Login(ctx context.Context) (string, error) {
 		"client_id": {c.clientID}, "redirect_uri": {redirect}, "response_type": {"code"},
 		"scope": {strings.Join(Scopes, " ")}, "access_type": {"offline"}, "prompt": {"consent select_account"},
 		"state": {state}, "code_challenge": {b64(sum[:])}, "code_challenge_method": {"S256"},
-		"hd": {AllowedDomain},
+	}
+	if c.Domain != "" {
+		q.Set("hd", c.Domain)
 	}
 	link := authURL + "?" + q.Encode()
-	fmt.Println("Відкрий у браузері й увійди KSE-акаунтом:\n" + link)
+	fmt.Println("Open in the browser and sign in:\n" + link)
 	_ = exec.Command("xdg-open", link).Start()
 
 	codeCh, errCh := make(chan string, 1), make(chan error, 1)
@@ -170,8 +171,8 @@ func (c *Client) Login(ctx context.Context) (string, error) {
 	if err := c.Get(ctx, "https://gmail.googleapis.com/gmail/v1/users/me/profile", &prof); err != nil {
 		return "", err
 	}
-	if !strings.HasSuffix(strings.ToLower(prof.Email), "@"+AllowedDomain) {
-		return "", fmt.Errorf("це не KSE-акаунт (%s): потрібен @%s", prof.Email, AllowedDomain)
+	if c.Domain != "" && !strings.HasSuffix(strings.ToLower(prof.Email), "@"+c.Domain) {
+		return "", fmt.Errorf("wrong account (%s): an @%s account is required", prof.Email, c.Domain)
 	}
 	data, _ := json.Marshal(tokenFile{RefreshToken: tok.RefreshToken, Email: prof.Email})
 	if err := os.WriteFile(filepath.Join(c.Dir, "google-token.json"), data, 0o600); err != nil {

@@ -15,7 +15,7 @@ import (
 // Client talks to the internal JSON API that public notion.site pages use.
 // It is unofficial: if Notion changes it, the 0-items alert fires.
 type Client struct {
-	BaseURL   string // e.g. https://example.notion.site
+	BaseURL   string // e.g. https://name.notion.site
 	HTTP      *http.Client
 	MinGap    time.Duration // politeness: Cloudflare blocks bursts
 	UserAgent string        // Cloudflare blocks the default Go/Python agents

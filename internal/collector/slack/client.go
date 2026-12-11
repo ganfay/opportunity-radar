@@ -29,10 +29,10 @@ var readOnlyMethods = map[string]bool{
 }
 
 // ErrAuth means the session is dead (logout, password change, expiry).
-var ErrAuth = errors.New("slack session expired or invalid: log in to myteam.slack.com in the browser and update SLACK_XOXC / SLACK_D_COOKIE")
+var ErrAuth = errors.New("slack session expired or invalid: log in to the Slack workspace in the browser and update SLACK_XOXC / SLACK_D_COOKIE")
 
 type Client struct {
-	BaseURL string // https://myteam.slack.com/api/
+	BaseURL string // https://<workspace>.slack.com/api/
 	Token   secrets.Secret
 	Cookie  secrets.Secret // value of the `d` cookie, as the browser stores it
 	HTTP    *http.Client

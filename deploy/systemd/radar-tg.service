@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/home/maks/Documents/opportunity-radar/radar tg serve
+ExecStart=@RADAR_DIR@/radar tg serve
 Restart=always
 RestartSec=10
 
