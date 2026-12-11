@@ -144,6 +144,17 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 		fmt.Fprintf(&b, "\n<i>+ ще %d у роботі без термінових дедлайнів</i>\n", focus.Hidden)
 	}
 	section("🎲 <b>Перевірка</b> <i>(модель це сховала б. Треба було показати? 👍/👎 нижче)</i>", explore)
+	var review []opps.Card
+	if run != nil && now.Weekday() == time.Monday && !evening {
+		exclude := append([]int64{}, d.Fresh...)
+		if review, err = svc.HiddenForReview(ctx, run.Threshold, 7, 5, exclude); err != nil {
+			return d, err
+		}
+		for _, c := range review {
+			d.Fresh = append(d.Fresh, c.ID)
+		}
+	}
+	section("🙈 <b>Сховані за тиждень — точно?</b> <i>(найближчі до порогу, 👍/👎 нижче)</i>", review)
 	if run != nil && (pick.Hidden > 0 || pick.Waiting > 0) {
 		fmt.Fprintf(&b, "\n<i>🧠 модель сховала %d, ще %d чекають наступного дайджесту · /ml</i>\n", pick.Hidden, pick.Waiting)
 	}
@@ -169,10 +180,10 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	}
 	row = append(row, telegram.Button{Text: "📋 Усі", Data: "all"})
 	d.KB = append(d.KB, row)
-	for _, c := range explore {
+	for _, c := range append(append([]opps.Card{}, explore...), review...) {
 		d.KB = append(d.KB, []telegram.Button{
-			{Text: fmt.Sprintf("🎲 #%d 👍 треба", c.ID), Data: fmt.Sprintf("x:%d:1", c.ID)},
-			{Text: fmt.Sprintf("🎲 #%d 👎 ні", c.ID), Data: fmt.Sprintf("x:%d:0", c.ID)},
+			{Text: fmt.Sprintf("#%d 👍 треба", c.ID), Data: fmt.Sprintf("x:%d:1", c.ID)},
+			{Text: fmt.Sprintf("#%d 👎 ні", c.ID), Data: fmt.Sprintf("x:%d:0", c.ID)},
 		})
 	}
 	d.Text = strings.TrimSpace(b.String())
@@ -225,6 +236,9 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 	}
 	if _, err := b.svc.DigestSent(ctx); err != nil {
 		return err
+	}
+	if !evening && time.Now().Weekday() == time.Monday {
+		b.sendMLChart(ctx, st) // weekly: is the model getting better?
 	}
 	if noteFile != "" { // a note is sent once: a failed AI run must not repeat an old one
 		_ = os.Remove(noteFile)

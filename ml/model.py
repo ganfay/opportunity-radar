@@ -13,12 +13,13 @@ import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
+import json  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from sklearn.compose import ColumnTransformer  # noqa: E402
-from sklearn.feature_extraction.text import TfidfVectorizer  # noqa: E402
+from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer  # noqa: E402
 from sklearn.linear_model import LogisticRegression  # noqa: E402
 from sklearn.metrics import average_precision_score, brier_score_loss  # noqa: E402
 from sklearn.model_selection import RepeatedStratifiedKFold  # noqa: E402
@@ -33,6 +34,13 @@ THRESHOLD_MARGIN = 0.8
 THRESHOLD_MIN, THRESHOLD_MAX = 0.02, 0.5
 
 
+FACTS = ["paid", "min_year", "language", "effort"]  # extracted by the LLM; "" / 0 = the post does not say
+
+
+def _col(df: pd.DataFrame, name: str, default):
+    return df[name] if name in df else pd.Series([default] * len(df), index=df.index)
+
+
 def features(df: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame({
         "text": df["text"].fillna(""),
@@ -40,6 +48,12 @@ def features(df: pd.DataFrame) -> pd.DataFrame:
         "kind": df["kind"].fillna("card"),
         "fit": df["fit_score"].fillna(0).astype(float) / 100,
     })
+    for f in FACTS:
+        out[f] = _col(df, f, "").fillna("").astype(str).replace({"0": "", "": "unknown"})
+    # tags JSON array -> "go ai finance" for a bag-of-tags
+    # (a constant token keeps the vocabulary non-empty while old cards have no tags)
+    out["tags"] = "_" + _col(df, "tags", "[]").fillna("[]").map(
+        lambda s: "".join(" " + t.replace(" ", "_") for t in json.loads(s or "[]")) if s else "")
     return out
 
 
@@ -47,7 +61,8 @@ def make_model() -> Pipeline:
     cols = ColumnTransformer([
         ("text", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=2, sublinear_tf=True,
                                  max_features=20000), "text"),
-        ("cat", OneHotEncoder(handle_unknown="ignore"), ["type", "kind"]),
+        ("cat", OneHotEncoder(handle_unknown="ignore"), ["type", "kind"] + FACTS),
+        ("tags", CountVectorizer(binary=True, token_pattern=r"[^ ]+", min_df=1), "tags"),
         ("fit", "passthrough", ["fit"]),
     ])
     return Pipeline([("features", cols),

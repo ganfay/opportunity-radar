@@ -30,6 +30,8 @@ MIN_LABELS, MIN_EACH = 30, 8  # below this a model is noise: keep Gemini's fit
 ALL_CARDS = """
 SELECT 'card' AS kind, o.id AS item_id, o.title, COALESCE(o.org, '') AS org, o.type,
        COALESCE(o.summary, '') AS summary, COALESCE(o.requirements, '') AS requirements, o.fit_score,
+       COALESCE(o.paid, '') AS paid, COALESCE(o.min_year, 0) AS min_year, COALESCE(o.language, '') AS language,
+       COALESCE(o.effort, '') AS effort, COALESCE(o.tags, '[]') AS tags,
        (SELECT group_concat(r.body, char(10)) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
         WHERE s.opportunity_id = o.id) AS body
 FROM opportunities o

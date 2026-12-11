@@ -131,3 +131,28 @@ func TestPickFreshByModel(t *testing.T) {
 		t.Fatalf("explore = %+v, hidden %d", mp.Explore, mp.Hidden)
 	}
 }
+
+func TestHiddenForReview(t *testing.T) {
+	svc, items := setup(t)
+	var ids []int64
+	for _, it := range []PendingItem{items["Go intern"], items["Hackathon"], items["Lunch?"]} {
+		r, err := svc.Save(ctx, SaveInput{Sources: ref(it), Title: "Картка " + it.Title, Type: "event",
+			FitScore: score(50), FitReasons: []string{"x"}, NotDuplicate: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.OpportunityID)
+	}
+	for i, p := range []float64{0.25, 0.1, 0.9} { // two hidden (< 0.3), one shown
+		if _, err := svc.DB.ExecContext(ctx, `INSERT INTO ml_scores (opportunity_id, p, model_version, scored_at) VALUES (?, ?, 'v', 'x')`, ids[i], p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := svc.HiddenForReview(ctx, 0.3, 7, 5, nil)
+	if err != nil || len(got) != 2 || got[0].ID != ids[0] || got[1].ID != ids[1] {
+		t.Fatalf("review = %+v %v (want the two hidden, closest call first)", got, err)
+	}
+	if got, _ := svc.HiddenForReview(ctx, 0.3, 7, 5, []int64{ids[0]}); len(got) != 1 || got[0].ID != ids[1] {
+		t.Fatalf("exclude: %+v", got)
+	}
+}

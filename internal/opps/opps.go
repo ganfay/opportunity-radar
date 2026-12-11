@@ -27,6 +27,9 @@ var (
 	Statuses      = []string{"new", "seen", "interested", "skipped", "applying", "applied", "accepted", "rejected"}
 	FeedbackKinds = []string{"note", "fit_wrong", "good_pick", "missed"}
 	Formats       = []string{"remote", "offline", "hybrid"}
+	PaidValues    = []string{"yes", "no"}
+	Languages     = []string{"uk", "en", "both"}
+	Efforts       = []string{"one_time", "part_time", "full_time"}
 )
 
 // AgeCap is the highest fit score an opportunity can have when its age limit
@@ -249,6 +252,7 @@ type SaveInput struct {
 	FitScore      *int        `json:"fit_score"`
 	FitReasons    []string    `json:"fit_reasons"`
 	Missing       []string    `json:"missing,omitempty"`
+	Facts
 	// NotDuplicate confirms a new card although a similar one exists.
 	NotDuplicate bool `json:"not_duplicate,omitempty"`
 }
@@ -342,7 +346,7 @@ func (in *SaveInput) Validate() []string {
 	if in.MinAge < 0 || in.MinAge > 99 {
 		p = append(p, "min_age: 0-99 (0 = no age limit)")
 	}
-	return p
+	return append(p, in.Facts.Validate()...)
 }
 
 // flatten collects every string inside a JSON value (links, contacts, ...).
@@ -473,14 +477,16 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	reasons, _ := json.Marshal(in.FitReasons)
 	miss, _ := json.Marshal(missing)
 	now := s.stamp()
-	fields := []any{in.Title, null(in.Org), in.Type, null(in.Deadline), null(in.Requirements), null(in.Link),
+	fields := append([]any{in.Title, null(in.Org), in.Type, null(in.Deadline), null(in.Requirements), null(in.Link),
 		null(in.Summary), fit, string(reasons), string(miss), in.MinAge, null(in.Format), fitAI,
-		null(in.EventStart), null(in.EventEnd), now}
+		null(in.EventStart), null(in.EventEnd)}, in.Facts.columns()...)
+	fields = append(fields, now, now)
 
 	if target == 0 {
 		r, err := tx.ExecContext(ctx, `INSERT INTO opportunities (title, org, type, deadline, requirements, link, summary,
-			fit_score, fit_reasons, missing, min_age, format, fit_ai, event_start, event_end, updated_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
+			fit_score, fit_reasons, missing, min_age, format, fit_ai, event_start, event_end,
+			paid, min_year, language, effort, tags, facts_at, updated_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(fields, now)...)
 		if err != nil {
 			return res, err
 		}
@@ -501,7 +507,7 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (SaveResult, error) {
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE opportunities SET title = ?, org = ?, type = ?, deadline = ?, requirements = ?,
 			link = ?, summary = ?, fit_score = ?, fit_reasons = ?, missing = ?, min_age = ?, format = ?, fit_ai = ?,
-			event_start = ?, event_end = ?, updated_at = ?
+			event_start = ?, event_end = ?, paid = ?, min_year = ?, language = ?, effort = ?, tags = ?, facts_at = ?, updated_at = ?
 			WHERE id = ?`, append(fields, target)...); err != nil {
 			return res, err
 		}

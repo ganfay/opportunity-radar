@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -34,11 +36,36 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	if err != nil {
 		return err
 	}
+	return c.post(ctx, method, "application/json", body, out)
+}
+
+// SendPhoto sends a PNG with an HTML caption (max 1024 chars).
+func (c *Client) SendPhoto(ctx context.Context, chatID int64, png []byte, caption string, silent bool) error {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	_ = w.WriteField("caption", caption)
+	_ = w.WriteField("parse_mode", "HTML")
+	_ = w.WriteField("disable_notification", strconv.FormatBool(silent))
+	part, err := w.CreateFormFile("photo", "radar.png")
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(png); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.post(ctx, "sendPhoto", w.FormDataContentType(), buf.Bytes(), nil)
+}
+
+func (c *Client) post(ctx context.Context, method, contentType string, body []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/bot"+c.Token.Value()+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("telegram %s: build request failed", method)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

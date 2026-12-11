@@ -138,6 +138,34 @@ func tgML(ctx context.Context, svc *opps.Service) string {
 	return b.String()
 }
 
+// sendMLChart renders ml/report.py and sends it with the /ml summary. Never blocks the digest.
+func (b *bot) sendMLChart(ctx context.Context, st *store.Store) {
+	dir, err := os.MkdirTemp("", "radar-ml-")
+	if err != nil {
+		return
+	}
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, "radar-ml.png")
+	if err := runML(ctx, st.Path(), "report.py", "--out", out); err != nil {
+		fmt.Fprintln(os.Stderr, "ml chart:", err)
+		return
+	}
+	png, err := os.ReadFile(out)
+	if err != nil {
+		return // no runs yet: report.py saved nothing
+	}
+	caption := tgML(ctx, b.svc)
+	if r := []rune(caption); len(r) > 1000 {
+		caption = string(r[:1000])
+	}
+	if err := b.tg.SendPhoto(ctx, b.chatID, png, caption, true); err != nil {
+		// a cut caption may break HTML: retry with a plain one
+		if err := b.tg.SendPhoto(ctx, b.chatID, png, "🧠 Модель за тиждень · /ml", true); err != nil {
+			fmt.Fprintln(os.Stderr, "ml chart:", err)
+		}
+	}
+}
+
 // scoreBeforeDigest gives cards created today a score. A failure never blocks
 // the digest: unscored cards fall back to Gemini's fit.
 func scoreBeforeDigest(ctx context.Context, st *store.Store) {

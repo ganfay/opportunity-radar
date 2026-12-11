@@ -75,6 +75,10 @@ typos), the card type and the LLM's fit score as one feature. It is a simple mod
 **Threshold.** It comes from out-of-fold scores: the lowest score a wanted card got from a model that
 never saw it, times 0.8. That gives recall 1.0 on known data, and the 🎲 cards check it on new data.
 
+**Facts.** Besides the card, the LLM extracts plain facts: is it paid, the lowest year of study, language,
+effort (one-off / part-time / full-time), topic tags. They are one-hot / bag-of-tags features. Older
+cards get them through the `cards_without_facts` / `set_facts` MCP tools.
+
 **Honest evaluation.** Repeated stratified 5-fold, every item is scored by models that did not see it,
 and the same metrics are computed for the baselines (`ml/evaluate.py`). Each nightly run writes recall,
 precision, accuracy, PR-AUC and Brier score to `ml_runs`. `/ml` in the bot shows the latest run next
@@ -127,6 +131,7 @@ one private file. See [`.env.example`](.env.example). A real environment variabl
 ./radar digest show                       # print the digest that would go out now (sends nothing)
 ./radar labels [backfill]                 # label counts / turn old statuses into labels
 ./radar ml train|score|eval               # retrain + metrics / score new cards / baselines
+./radar tg mlchart                        # send the model chart now (also every Monday morning)
 ```
 
 Bot: `/label`, `/ml`, `/top`, `/stats`, and replies like `#22 цікаво`, `#7 пропуск: причина`,
@@ -150,6 +155,8 @@ docs/ML_PLAN.md       ML plan and decisions (Ukrainian)
 
 - [x] Slack, Notion, Gmail collectors · LLM normalizer via MCP · Telegram bot with buttons · Calendar
 - [x] Labels from every tap, `/label`, model-chosen digest, 🎲 exploration, nightly retrain, `/ml`
-- [ ] The LLM only extracts facts, the model alone decides (now the LLM still scores fit)
-- [ ] Weekly chart of recall / precision in Telegram; weekly "5 hidden cards, sure?"
+- [x] The LLM extracts facts (paid, year of study, language, effort, tags) that feed the model; it no longer tunes
+  scores to feedback. Its fit score stays as one feature because, with ~100 labels, text alone is weaker
+- [x] Weekly chart of recall / precision in Telegram; weekly review of the closest hidden cards
+- [ ] A local LLM extractor (Ollama) so the pipeline does not need the agent IDE
 - [ ] Move to a VPS: webhook bot, cron collectors; open question: a free LLM extractor without the laptop

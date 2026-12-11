@@ -10,6 +10,7 @@ uv run dataset.py --csv /tmp/x.csv
 uv run evaluate.py         # baselines: what Gemini's fit alone would show / miss
 uv run train.py [--dry-run]  # metrics on held-out labels, threshold, save model, score all cards
 uv run score.py            # score new cards with the saved model (before each digest)
+uv run report.py --out x.png  # weekly chart: recall / precision by day + label count
 ```
 
 From Go: `radar ml train|score|eval` (sets `RADAR_DB`). Models: `~/.local/share/opportunity-radar/models/`.

@@ -59,7 +59,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | labels [backfill] | ml train|score|eval | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID|mlchart | digest send [-note-file F] | labels [backfill] | ml train|score|eval | mcp")
 }
 
 // newNotion: the public Notion site from RADAR_NOTION_SITE / RADAR_NOTION_PAGES.
@@ -341,6 +341,14 @@ func run(args []string) error {
 				return usage()
 			}
 			return tgCard(ctx, st, id)
+		}
+		if fs.Arg(1) == "mlchart" { // radar tg mlchart: send the weekly model chart now
+			b, err := newBot(st)
+			if err != nil {
+				return err
+			}
+			b.sendMLChart(ctx, st)
+			return nil
 		}
 		if fs.Arg(1) == "preview" { // test of variant A: radar tg preview ["AI note"]
 			return tgPreview(ctx, st, strings.Join(fs.Args()[2:], " "))

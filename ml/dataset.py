@@ -34,6 +34,8 @@ SELECT 'card' AS kind, o.id AS item_id, l.label, l.origin, l.created_at AS label
        COALESCE(o.summary, '') AS summary, COALESCE(o.requirements, '') AS requirements,
        o.deadline, o.created_at, COALESCE(o.min_age, 0) AS min_age,
        o.fit_ai, o.fit_score,
+       COALESCE(o.paid, '') AS paid, COALESCE(o.min_year, 0) AS min_year, COALESCE(o.language, '') AS language,
+       COALESCE(o.effort, '') AS effort, COALESCE(o.tags, '[]') AS tags,
        (SELECT group_concat(DISTINCT r.source) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
         WHERE s.opportunity_id = o.id) AS sources,
        (SELECT group_concat(DISTINCT r.parent) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
@@ -48,7 +50,9 @@ RAWS = LATEST + """
 SELECT 'raw' AS kind, r.id AS item_id, l.label, l.origin, l.created_at AS labeled_at,
        r.title, '' AS org, 'not_card' AS type, '' AS format,
        '' AS summary, '' AS requirements, NULL AS deadline, r.first_seen_at AS created_at, 0 AS min_age,
-       NULL AS fit_ai, NULL AS fit_score, r.source AS sources, r.parent AS places, r.body
+       NULL AS fit_ai, NULL AS fit_score,
+       '' AS paid, 0 AS min_year, '' AS language, '' AS effort, '[]' AS tags,
+       r.source AS sources, r.parent AS places, r.body
 FROM latest l JOIN raw_items r ON r.id = l.raw_item_id
 WHERE l.label IS NOT NULL
 """

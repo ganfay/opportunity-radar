@@ -119,5 +119,32 @@ func (s *Service) PickFresh(ctx context.Context, threshold float64, rnd *rand.Ra
 	return mp, nil
 }
 
+// HiddenForReview: up to n fresh cards from the last `days` days that the model
+// hides (P < threshold), never labeled, highest P first (the closest calls). For the
+// weekly "сховані — точно?" section; exclude = cards already in this digest.
+func (s *Service) HiddenForReview(ctx context.Context, threshold float64, days, n int, exclude []int64) ([]Card, error) {
+	since := s.now().AddDate(0, 0, -days).UTC().Format("2006-01-02T15:04:05Z")
+	cs, err := s.cards(ctx, `WHERE COALESCE(st.status, 'new') = 'new'
+		AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)
+		AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.opportunity_id = o.id)
+		AND (o.deadline IS NULL OR o.deadline >= ?) AND o.created_at >= ?
+		AND ms.p IS NOT NULL AND ms.p < ?
+		ORDER BY ms.p DESC`, s.today(), since, threshold)
+	if err != nil {
+		return nil, err
+	}
+	skip := map[int64]bool{}
+	for _, id := range exclude {
+		skip[id] = true
+	}
+	var out []Card
+	for _, c := range cs {
+		if !skip[c.ID] && len(out) < n {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 // MLNotReady is returned by code paths that need a model.
 var MLNotReady = errors.New("модель ще не навчена: radar ml train")
