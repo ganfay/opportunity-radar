@@ -182,6 +182,9 @@ func (b *bot) callback(ctx context.Context, q *telegram.CallbackQuery) {
 }
 
 func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error) {
+	if strings.HasPrefix(data, "L:") {
+		return b.labelTap(ctx, msgID, data)
+	}
 	if data == "all" {
 		return "", b.tg.Send(ctx, b.chatID, tgTop(ctx, b.svc), 0, true)
 	}

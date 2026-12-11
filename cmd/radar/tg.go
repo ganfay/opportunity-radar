@@ -38,6 +38,7 @@ const tgHelp = `<b>Як відповідати</b> (кожен рядок окр
 #22 це онлайн?  <i>(будь-який текст про картку — відгук)</i>
 Просто текст без #id — загальний відгук, ШІ врахує його в наступних оцінках.
 
+/label — розмітка для ML: 👍 / 👎 по одній картці (навчає радар)
 /top — найкращі відкриті картки
 /stats — метрики за 30 днів`
 
@@ -88,6 +89,11 @@ func (b *bot) offset(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
+// mine: a text message from the owner's chat.
+func (b *bot) mine(m *telegram.Message) bool {
+	return m != nil && m.Text != "" && m.Chat.ID == b.chatID
+}
+
 // reply handles one message. ok = false when it was not from the owner's chat.
 func (b *bot) reply(ctx context.Context, m *telegram.Message, quote bool) (text string, applied, ok bool) {
 	if m == nil || m.Text == "" || m.Chat.ID != b.chatID {
@@ -125,7 +131,12 @@ func tgSync(ctx context.Context, st *store.Store) error {
 	var replies []string
 	for _, u := range ups {
 		if u.Message != nil && u.Message.Text != "" {
-			if text, _, ok := b.reply(ctx, u.Message, true); ok {
+			if b.mine(u.Message) && isLabelCmd(u.Message) {
+				if err := b.labelSend(ctx); err != nil {
+					fmt.Fprintln(os.Stderr, "tg: label:", err)
+				}
+				handled++
+			} else if text, _, ok := b.reply(ctx, u.Message, true); ok {
 				replies = append(replies, text)
 				handled++
 			} else {
@@ -188,6 +199,11 @@ func tgServe(ctx context.Context, st *store.Store) error {
 		for _, u := range ups {
 			if u.Callback != nil {
 				b.callback(ctx, u.Callback)
+			} else if b.mine(u.Message) && isLabelCmd(u.Message) {
+				if err := b.labelSend(ctx); err != nil {
+					fmt.Fprintln(os.Stderr, "tg: label:", err)
+					_ = b.tg.Send(ctx, b.chatID, "⚠️ "+html.EscapeString(shortErr(err)), u.Message.MessageID, true)
+				}
 			} else if text, _, ok := b.reply(ctx, u.Message, false); ok {
 				if err := b.tg.Send(ctx, b.chatID, text, u.Message.MessageID, true); err != nil {
 					fmt.Fprintln(os.Stderr, "tg: reply failed:", err)

@@ -3,7 +3,7 @@
 AI radar of KSE opportunities (internships, grants, events, jobs, practice) for one student.
 North Star: real applications per month, not "how many found".
 
-## Status (2026-11-25, week 1)
+## Status (2026-12-11)
 
 - [x] Agreed design: Go, SQLite, secrets outside git
 - [x] Notion collector (KSE Student Development Office): `Можливості`, `Jobs for Students` (database), `Студентська практика`
@@ -19,6 +19,8 @@ North Star: real applications per month, not "how many found".
 - [x] Inline buttons: number → card → `Так / Може / Ні` (+ skip reason in one tap, `⏰ Нагадай`), the message is edited in place
 - [x] KSE Gmail source (read-only, `gmail.readonly`, only `@example.edu` senders; study routine filtered in the query)
 - [x] Google Calendar (KSE account): `Так` / `Може` add the deadline (all-day) or the event at its exact time (`event_start`), `Ні` removes it
+- [x] First real win (03.12): card #9 Generation Forward Scholar → 100% financial aid from KSE
+- [ ] ML (in progress, `docs/ML_PLAN.md`): labels table + `/label` mode in the bot done; next: metrics and baselines, then a Python model
 
 ## Run
 

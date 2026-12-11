@@ -742,8 +742,10 @@ func (s *Service) Later(ctx context.Context, id int64) error {
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM digest_shown WHERE opportunity_id = ?`, id); err != nil {
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'new', 'later', ?)`, id, s.stamp())
-	return err
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, 'new', 'later', ?)`, id, s.stamp()); err != nil {
+		return err
+	}
+	return s.labelStatus(ctx, s.DB, id, "new", "later")
 }
 
 // MarkShown records which cards went out in today's digest (metrics: shown -> interested -> applied).
@@ -872,9 +874,11 @@ func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string
 	if err := s.exists(ctx, id); err != nil {
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, ?, ?, ?)`,
-		id, status, null(reason), s.stamp())
-	return err
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, ?, ?, ?)`,
+		id, status, null(reason), s.stamp()); err != nil {
+		return err
+	}
+	return s.labelStatus(ctx, s.DB, id, status, reason)
 }
 
 // AddFeedback stores a note about the radar's choices (opportunityID 0 = general).
@@ -898,6 +902,15 @@ func (s *Service) AddFeedback(ctx context.Context, id int64, kind, text string) 
 	r, err := s.DB.ExecContext(ctx, `INSERT INTO feedback (opportunity_id, kind, text, created_at) VALUES (?, ?, ?, ?)`, ref, kind, text, s.stamp())
 	if err != nil {
 		return 0, err
+	}
+	if id != 0 && (kind == "good_pick" || kind == "missed") { // "I wanted to see this"
+		one, origin := 1, "status"
+		if kind == "missed" {
+			origin = "missed"
+		}
+		if err := s.addLabel(ctx, s.DB, id, 0, &one, origin, kind); err != nil {
+			return 0, err
+		}
 	}
 	return r.LastInsertId()
 }

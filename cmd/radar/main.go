@@ -59,7 +59,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID | digest send [-note-file F] | labels [backfill] | mcp")
 }
 
 func newNotion(logf func(string, ...any)) collector.Collector {
@@ -294,6 +294,8 @@ func run(args []string) error {
 		return printRuns(ctx, st)
 	case "mcp":
 		return mcpCmd(ctx, st)
+	case "labels": // radar labels [backfill]: ML training labels
+		return labelsCmd(ctx, st, fs.Arg(1))
 	case "tg":
 		if fs.Arg(1) == "serve" {
 			return tgServe(ctx, st)

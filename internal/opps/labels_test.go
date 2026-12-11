@@ -1,0 +1,99 @@
+package opps
+
+import "testing"
+
+func TestLabelFor(t *testing.T) {
+	cases := []struct {
+		status, reason string
+		label          int
+		ok             bool
+	}{
+		{"interested", "", 1, true},
+		{"applied", "", 1, true},
+		{"rejected", "", 1, true}, // applied and got rejected: still wanted to see it
+		{"skipped", "не цікаво", 0, true},
+		{"skipped", "не мій профіль", 0, true},
+		{"skipped", "вік / умови", 0, true},
+		{"skipped", "не встигаю на жаль", 1, true}, // topic is right, no time
+		{"skipped", "нема часу", 1, true},
+		{"skipped", "вже зробив", 1, true},
+		{"skipped", "вже", 1, true},
+		{"skipped", "дубль #3", 0, false},
+		{"skipped", "source: auto: fit < 15", 0, false}, // code, not the owner
+		{"skipped", "source: вакансію закрито", 0, false},
+		{"new", "later", 1, true},
+		{"new", "", 0, false},
+		{"seen", "", 0, false},
+	}
+	for _, c := range cases {
+		l, ok := LabelFor(c.status, c.reason)
+		if ok != c.ok || (ok && l != c.label) {
+			t.Errorf("LabelFor(%q, %q) = %d, %v; want %d, %v", c.status, c.reason, l, ok, c.label, c.ok)
+		}
+	}
+}
+
+func TestLabelsFromStatusBackfillAndQueue(t *testing.T) {
+	svc, items := setup(t)
+	go1, err := svc.Save(ctx, SaveInput{Sources: ref(items["Go intern"]), Title: "Go стажування", Type: "internship",
+		Deadline: "2026-12-20", FitScore: score(90), FitReasons: []string{"Go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hack, err := svc.Save(ctx, SaveInput{Sources: ref(items["Hackathon"]), Title: "Хакатон", Type: "event",
+		Deadline: "2026-12-05", FitScore: score(60), FitReasons: []string{"команда"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Skip(ctx, items["Lunch?"].RawItemID, items["Lunch?"].ContentHash, "не можливість: чат"); err != nil {
+		t.Fatal(err)
+	}
+
+	// History written before labels existed: backfill must turn it into labels.
+	if _, err := svc.DB.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at)
+		VALUES (?, 'interested', NULL, '2026-11-20T10:00:00Z'), (?, 'skipped', 'source: auto: fit < 15', '2026-11-21T10:00:00Z')`,
+		go1.OpportunityID, go1.OpportunityID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := svc.BackfillLabels(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("backfill = %d, %v; want 1 (the auto skip is not a label, the interest is)", n, err)
+	}
+	if n, _ := svc.BackfillLabels(ctx); n != 0 {
+		t.Fatalf("second backfill = %d, want 0", n)
+	}
+
+	// The queue: the unlabeled card first, then the post the AI threw away.
+	task, err := svc.NextToLabel(ctx)
+	if err != nil || task.Card == nil || task.Card.ID != hack.OpportunityID || task.Remaining != 2 {
+		t.Fatalf("first task: %+v %v", task, err)
+	}
+	// A status change from the bot labels the card at once.
+	if err := svc.SetStatus(ctx, hack.OpportunityID, "skipped", "не мій профіль"); err != nil {
+		t.Fatal(err)
+	}
+	task, err = svc.NextToLabel(ctx)
+	if err != nil || task.Raw == nil || task.Raw.ID != items["Lunch?"].RawItemID || task.Remaining != 1 {
+		t.Fatalf("raw task: %+v %v", task, err)
+	}
+	rawID := task.Raw.ID
+	if err := svc.SetLabel(ctx, 0, rawID, nil); err != nil { // "не знаю"
+		t.Fatal(err)
+	}
+	if task, _ = svc.NextToLabel(ctx); task.Card != nil || task.Raw != nil || task.Remaining != 0 {
+		t.Fatalf("queue should be empty: %+v", task)
+	}
+
+	// The newest label wins: the owner changed his mind about the hackathon.
+	one := 1
+	if err := svc.SetLabel(ctx, hack.OpportunityID, 0, &one); err != nil {
+		t.Fatal(err)
+	}
+	c, err := svc.LabelCounts(ctx)
+	if err != nil || c != (LabelCounts{Items: 3, Positive: 2, Negative: 0, Unsure: 1}) {
+		t.Fatalf("counts = %+v %v", c, err)
+	}
+	if err := svc.SetLabel(ctx, hack.OpportunityID, rawID, &one); err == nil {
+		t.Fatal("card and raw item together must be refused")
+	}
+}
