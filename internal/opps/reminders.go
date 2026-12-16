@@ -22,10 +22,12 @@ const RemindNoDeadline = 3
 var (
 	reDayMonth = regexp.MustCompile(`\b(\d{1,2})\.(\d{1,2})\b`)
 	reInDays   = regexp.MustCompile(`(?:через\s+)?(\d{1,2})\s*(?:дн|день|дні|днів|d\b)`)
+	reInWeeks  = regexp.MustCompile(`(?:через\s+)?(\d{1,2})?\s*(?:тижн|тиждень|тижд|w\b)`)
 )
 
 // RemindDate picks the local date for a reminder. hint is what the student wrote
-// after "нагадай": "10.12", "завтра", "через 2 дні", or anything else (default rule).
+// after "нагадай": "10.12", "завтра", "через 2 дні", "через 2 тижні" / "через тиждень",
+// or anything else (default rule).
 // Default: RemindLead days before the deadline (never in the past), or in
 // RemindNoDeadline days when there is no deadline.
 func RemindDate(today time.Time, deadline, hint string) string {
@@ -55,6 +57,15 @@ func RemindDate(today time.Time, deadline, hint string) string {
 		n, _ := strconv.Atoi(m[1])
 		if n >= 1 && n <= 60 {
 			return today.AddDate(0, 0, n).Format(dateLayout)
+		}
+	}
+	if m := reInWeeks.FindStringSubmatch(h); m != nil {
+		n := 1 // "через тиждень" = one week
+		if m[1] != "" {
+			n, _ = strconv.Atoi(m[1])
+		}
+		if n >= 1 && n <= 8 {
+			return today.AddDate(0, 0, 7*n).Format(dateLayout)
 		}
 	}
 	dl, err := time.Parse(dateLayout, deadline)

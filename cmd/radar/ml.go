@@ -128,7 +128,7 @@ func tgML(ctx context.Context, svc *opps.Service) string {
 	fmt.Fprintf(&b, "модель: recall <b>%s</b> · precision <b>%s</b> · PR-AUC %s · пропустила б <b>%d</b>, показала б %d з %d\n",
 		f2(m.Model.Recall), f2(m.Model.Precision), f2(m.Model.PRAUC), m.Model.Missed, m.Model.Shown, m.Model.N)
 	if r, ok := m.Baseline["hide_fit_lt_15"]; ok {
-		fmt.Fprintf(&b, "правило «ховати fit < 15»: recall %s · precision %s · PR-AUC %s · пропустило б %d, показало б %d з %d\n",
+		fmt.Fprintf(&b, "правило «ховати fit &lt; 15»: recall %s · precision %s · PR-AUC %s · пропустило б %d, показало б %d з %d\n",
 			f2(r.Recall), f2(r.Precision), f2(r.PRAUC), r.Missed, r.Shown, r.N)
 	}
 	if old, ok := m.Baseline["digest_fit_ge_40"]; ok {

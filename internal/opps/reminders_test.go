@@ -9,14 +9,18 @@ import (
 func TestRemindDate(t *testing.T) {
 	today := time.Date(2026, 11, 27, 15, 0, 0, 0, time.Local)
 	cases := []struct{ deadline, hint, want string }{
-		{"2026-12-12", "", "2026-12-09"},               // 3 days before the deadline (#29 ICPC)
-		{"2026-11-29", "", "2026-11-28"},               // deadline too close: tomorrow
-		{"2026-11-27", "", "2026-11-27"},               // deadline today: today
-		{"", "", "2026-11-30"},                         // no deadline: in 3 days
-		{"2026-12-12", "10.12", "2026-12-10"},          // explicit date
-		{"", "05.01", "2027-01-05"},                    // a date already past this year = next year
-		{"2026-12-12", "завтра", "2026-11-28"},         // tomorrow
-		{"2026-12-12", "через 2 дні", "2026-11-29"},    // in N days
+		{"2026-12-12", "", "2026-12-09"},              // 3 days before the deadline (#29 ICPC)
+		{"2026-11-29", "", "2026-11-28"},              // deadline too close: tomorrow
+		{"2026-11-27", "", "2026-11-27"},              // deadline today: today
+		{"", "", "2026-11-30"},                        // no deadline: in 3 days
+		{"2026-12-12", "10.12", "2026-12-10"},         // explicit date
+		{"", "05.01", "2027-01-05"},                   // a date already past this year = next year
+		{"2026-12-12", "завтра", "2026-11-28"},        // tomorrow
+		{"2026-12-12", "через 2 дні", "2026-11-29"},   // in N days
+		{"2026-12-12", "через 2 тижні", "2026-12-11"}, // in N weeks (not the default rule)
+		{"2026-12-12", "через 2 тижні (більше не згадуй поки 2 тижні не пройде)", "2026-12-11"},
+		{"", "через тиждень", "2026-12-04"}, // one week, no number
+		{"", "3 тижнів", "2026-12-18"},
 		{"2026-12-12", "ще раз пізніше", "2026-12-09"}, // unknown words: default rule
 	}
 	for _, c := range cases {

@@ -158,7 +158,7 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	}
 	section("🙈 <b>Сховані за тиждень — точно?</b> <i>(найближчі до порогу, 👍/👎 нижче)</i>", review)
 	if run != nil && (pick.Hidden > 0 || pick.Waiting > 0) {
-		who := "правило fit<15"
+		who := "правило fit&lt;15" // HTML: a bare "<" makes Telegram reject the whole digest
 		if pol.UseModel {
 			who = "модель"
 		}
@@ -234,6 +234,9 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 			if err := b.tg.Send(ctx, b.chatID, "🤖 "+html.EscapeString(note), 0, true); err != nil {
 				return err
 			}
+		}
+		if noteFile != "" { // delivered: a retry after a failed digest must not send it again
+			_ = os.Remove(noteFile)
 		}
 	}
 	if _, err := b.tg.SendKB(ctx, b.chatID, d.Text, d.KB, false); err != nil {
