@@ -61,7 +61,7 @@ type digest struct {
 	KB     [][]telegram.Button
 	Fresh  []int64
 	Urgent int // in-progress cards with a deadline today or tomorrow, and last calls
-	// LastCall = shown before, never answered, deadline in 2 days: reminded once.
+	// LastCall = strong, shown on an earlier day, never answered, deadline in 2 days: reminded once.
 	LastCall []int64
 }
 
@@ -131,7 +131,7 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	}
 	var lastCall []opps.Card
 	for _, c := range soon {
-		if !mine[c.ID] && !justNew[c.ID] && c.ReminderDue == "2d" && svc.Shown(ctx, c.ID) {
+		if !mine[c.ID] && !justNew[c.ID] && c.ReminderDue == "2d" && svc.AwaitsAnswer(ctx, c.ID) {
 			lastCall = append(lastCall, c)
 			d.LastCall = append(d.LastCall, c.ID)
 			d.Urgent++

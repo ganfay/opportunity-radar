@@ -22,8 +22,10 @@ const RawAuditSize = 30
 var timeReasons = []string{"не встига", "пізніше", "later", "вже зробив", "вже подав", "вже був", "вже є"}
 
 var (
-	noTime = regexp.MustCompile(`нема[єю]?\s[^,.;]{0,25}час`) // "нема часу", "немаю зараз вільного часу"
-	dull   = regexp.MustCompile(`не\s([^,.;]{0,20})цікав`)    // "не цікаво", "не прям шоб так цікаво"
+	// Whole words only (Go's \b knows ASCII letters only): "час" is also inside "участь",
+	// and "не " is also the end of "мене ".
+	noTime = regexp.MustCompile(`нема[єю]?\s(?:[^,.;]{0,25}[^\p{L},.;])?час[уі]?(?:\P{L}|$)`) // "немаю зараз вільного часу"
+	dull   = regexp.MustCompile(`(?:^|\P{L})не\s([^,.;]{0,20})цікав`)                         // "не прям шоб так цікаво"
 )
 
 // notInterested: the reason says the topic itself is not interesting. It wins over "no

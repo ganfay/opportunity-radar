@@ -156,6 +156,13 @@ func TestInProgressFocus(t *testing.T) {
 	check("Sat: 3 days left", on(2026, 11, 28), urgent)
 	check("Mon of an odd week (49): near deadlines only", on(2026, 11, 30), urgent, near)
 	check("Mon of an even week (48): everything", on(2026, 11, 23), urgent, near, far, none)
+	turns := ""
+	for _, d := range [][3]int{{2026, 12, 21}, {2026, 12, 28}, {2027, 1, 4}, {2027, 1, 11}} {
+		turns += map[bool]string{true: "y", false: "n"}[on(d[0], d[1], d[2])[none]]
+	}
+	if turns != "ynyn" {
+		t.Errorf("every second Monday must not break at New Year: %s", turns)
+	}
 	svc.Now = func() time.Time { return time.Date(2026, 11, 22, 10, 0, 0, 0, time.Local) }
 	for id, when := range map[int64]string{far: "через 2 тижні", near: "10.12", urgent: "01.12"} {
 		if _, err := svc.Remind(ctx, id, when); err != nil {

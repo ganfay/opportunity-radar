@@ -16,6 +16,11 @@ func TestLabelFor(t *testing.T) {
 		{"skipped", "вік / умови", 0, true},
 		{"skipped", "не встигаю на жаль", 1, true}, // topic is right, no time
 		{"skipped", "нема часу", 1, true},
+		{"skipped", "мене цікавить, але не встигаю", 1, true},
+		{"skipped", "для мене цікаво, але нема часу", 1, true},
+		{"skipped", "мене не цікавить", 0, true},
+		{"skipped", "нема бажання брати участь", 0, true},
+		{"skipped", "немає сенсу брати участь", 0, true},
 		{"skipped", "взагалі цікава штука але немаю зараз вільного часу", 1, true},
 		{"skipped", "не встигаю але цікаво", 1, true},
 		{"skipped", "нема часу + не прям шоб так цікаво", 0, true}, // the topic is not interesting: wins over "no time"

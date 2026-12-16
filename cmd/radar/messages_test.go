@@ -220,6 +220,42 @@ func TestLastCallOnce(t *testing.T) {
 	}
 }
 
+// Who gets a last call: every strong card shown on an earlier day, but only if he was silent.
+func TestLastCallOnlyForUnansweredStrongCards(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, tuesday)
+	if _, err := w.svc.DB.Exec(`UPDATE opportunities SET deadline = '2026-12-17' WHERE id IN (?, ?)`,
+		w.ids["grant"], w.ids["strong"]); err != nil {
+		t.Fatal(err)
+	}
+	show := func(name string) {
+		if _, err := w.svc.MarkShown(ctx, []int64{w.ids[name]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.svc.Now = func() time.Time { return tuesday.AddDate(0, 0, -5) }
+	show("grant") // low fit, but a grant is strong
+	w.svc.Now = func() time.Time { return tuesday }
+	show("strong") // first shown this morning: no second message the same evening
+	lastCalls := func() []int64 {
+		d, err := buildDigest(ctx, w.svc, tuesday, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.LastCall
+	}
+	if got := lastCalls(); len(got) != 1 || got[0] != w.ids["grant"] {
+		t.Fatalf("last calls = %v, want only the grant %d", got, w.ids["grant"])
+	}
+	no := 0
+	if err := w.svc.SetLabel(ctx, w.ids["grant"], 0, &no); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastCalls(); len(got) != 0 {
+		t.Fatalf("a card with a 👎 was answered, got last calls %v", got)
+	}
+}
+
 // Taps must not fill the chat: cards open in one working message.
 func TestOneWorkingMessage(t *testing.T) {
 	ctx := context.Background()

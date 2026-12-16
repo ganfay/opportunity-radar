@@ -293,13 +293,16 @@ func (s *Service) InProgressFocus(ctx context.Context) (InProgressResult, error)
 	res := InProgressResult{Cards: []Card{}}
 	now := s.now().Local()
 	monday := now.Weekday() == time.Monday
-	_, week := now.ISOWeek()
+	// Counted from a fixed Monday: ISO week numbers restart in January, so "even week"
+	// would skip or double a turn at New Year.
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	weeks := int(day.Sub(time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)).Hours()) / (24 * 7)
 	today := now.Format(dateLayout)
 	for _, c := range all {
 		urgent := c.DaysLeft != nil && *c.DaysLeft <= FocusUrgentDays
 		near := c.DaysLeft != nil && *c.DaysLeft <= FocusNearDays
 		snoozed := s.PendingReminder(ctx, c.ID) > today
-		if urgent || (monday && !snoozed && (near || week%2 == 0)) {
+		if urgent || (monday && !snoozed && (near || weeks%2 == 0)) {
 			res.Cards = append(res.Cards, c)
 		} else {
 			res.Hidden++

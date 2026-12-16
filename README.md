@@ -31,7 +31,7 @@ Accuracy is shown but never optimized: with ~25% wanted cards, "hide everything"
 and misses everything.
 
 **Less noise (16.12.2026).** Replaying 20 days of history (two digests a day) under the old and the new digest
-rules: cards in plain sight 167 → 48, repeats of a card already seen 89 → 16, messages 34 → 28. Of the 103 labeled
+rules: cards in plain sight 167 → 50, repeats of a card already seen 89 → 18, messages 34 → 28. Of the 103 labeled
 cards the strong tier holds 24 wanted of 31, the fold 8 of 40, the hidden part 0 of 32. The tier rule was chosen on these
 same labels, so expect somewhat worse on new cards. No model variant beat the plain fit score (95% interval
 of the PR-AUC difference includes 0 for all six). Replay: `cmd/radar/replay_test.go`.
@@ -63,8 +63,8 @@ flowchart LR
 3. **Model** (`ml/`, Python) scores each card: P(the student wants to see it).
 4. **Digest** (Go) twice a day. Strong cards (fit ≥ 50, or a grant / internship / practice) come first in
    detail, the other cards the filter keeps are folded under "може бути", and nothing is repeated without a
-   reason: an answered card comes back 3 days before its deadline or in the Monday review, an
-   unanswered one gets a single last call. A tap opens the card in one working message and puts its deadline
+   reason: an answered card comes back 3 days before its deadline or in the Monday review, a
+   strong card without an answer gets a single last call 2 days before its deadline. A tap opens the card in one working message and puts its deadline
    into Google Calendar.
 
 ## The ML part

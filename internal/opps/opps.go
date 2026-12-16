@@ -827,13 +827,6 @@ func (s *Service) MarkShown(ctx context.Context, ids []int64) (int, error) {
 	return n, tx.Commit()
 }
 
-// Shown: the card was already in a digest.
-func (s *Service) Shown(ctx context.Context, id int64) bool {
-	var n int
-	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM digest_shown WHERE opportunity_id = ?`, id).Scan(&n)
-	return n > 0
-}
-
 // Find searches cards by title, org or link (for merging duplicates).
 func (s *Service) Find(ctx context.Context, query string, limit int) ([]Card, error) {
 	query = strings.TrimSpace(query)
@@ -856,7 +849,7 @@ func (s *Service) Upcoming(ctx context.Context, days int) ([]Card, error) {
 	today := s.now()
 	cs, err := s.cards(ctx, `WHERE o.deadline IS NOT NULL AND o.deadline BETWEEN ? AND ?
 		AND COALESCE(st.status, 'new') IN ('new', 'seen', 'interested', 'applying')
-		AND (o.fit_score >= 50 OR st.status IN ('interested', 'applying'))
+		AND (o.fit_score >= 50 OR o.type IN ('grant', 'internship', 'practice') OR st.status IN ('interested', 'applying'))
 		ORDER BY o.deadline, o.fit_score DESC`, today.Format(dateLayout), today.AddDate(0, 0, days).Format(dateLayout))
 	if err != nil {
 		return nil, err
@@ -888,6 +881,17 @@ func (s *Service) Upcoming(ctx context.Context, days int) ([]Card, error) {
 		}
 	}
 	return cs, rows.Err()
+}
+
+// AwaitsAnswer: the card was shown on an earlier day and he has said nothing about it,
+// neither by a status nor by 👍/👎. Cards first shown today had no time to be answered.
+func (s *Service) AwaitsAnswer(ctx context.Context, id int64) bool {
+	var ok bool
+	_ = s.DB.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM digest_shown WHERE opportunity_id = ?1 AND shown_on < ?2)
+		AND NOT EXISTS (SELECT 1 FROM labels WHERE opportunity_id = ?1 AND origin <> 'status')`,
+		id, s.now().Format(dateLayout)).Scan(&ok)
+	return ok
 }
 
 // Title returns a card title ("" if missing).
