@@ -9,7 +9,10 @@ import (
 func TestRemindDate(t *testing.T) {
 	today := time.Date(2026, 11, 27, 15, 0, 0, 0, time.Local)
 	cases := []struct{ deadline, hint, want string }{
-		{"2026-12-12", "", "2026-12-09"},              // 3 days before the deadline (#29 ICPC)
+		{"2026-12-08", "", "2026-12-05"},              // near: 3 days before
+		{"2026-12-12", "", "2026-12-05"},              // 2 weeks or more: a week before
+		{"2027-02-28", "", "2027-01-29"},              // far (MELICA): a month before, not 3 days
+		{"2026-12-12", "через місяць", "2026-12-27"},  // a month, as asked
 		{"2026-11-29", "", "2026-11-28"},              // deadline too close: tomorrow
 		{"2026-11-27", "", "2026-11-27"},              // deadline today: today
 		{"", "", "2026-11-30"},                        // no deadline: in 3 days
@@ -21,7 +24,7 @@ func TestRemindDate(t *testing.T) {
 		{"2026-12-12", "через 2 тижні (більше не згадуй поки 2 тижні не пройде)", "2026-12-11"},
 		{"", "через тиждень", "2026-12-04"}, // one week, no number
 		{"", "3 тижнів", "2026-12-18"},
-		{"2026-12-12", "ще раз пізніше", "2026-12-09"}, // unknown words: default rule
+		{"2026-12-12", "ще раз пізніше", "2026-12-05"}, // unknown words: default rule
 	}
 	for _, c := range cases {
 		if got := RemindDate(today, c.deadline, c.hint); got != c.want {
@@ -111,32 +114,56 @@ func TestFitFloorAndBoost(t *testing.T) {
 }
 
 func TestInProgressFocus(t *testing.T) {
-	svc, items := setup(t) // Thursday 2026-11-26
-	soon, _ := svc.Save(ctx, SaveInput{Sources: ref(items["Go intern"]), Title: "Хакатон із біоінформатики", Type: "event",
-		Deadline: "2026-12-01", FitScore: score(60), FitReasons: []string{"x"}})
-	far, _ := svc.Save(ctx, SaveInput{Sources: ref(items["Hackathon"]), Title: "Netflix Software Engineer Intern", Type: "internship",
-		FitScore: score(45), FitReasons: []string{"x"}})
-	svc.SetStatus(ctx, soon.OpportunityID, "interested", "")
-	svc.SetStatus(ctx, far.OpportunityID, "interested", "")
-	// Status events use the real clock in stamp(); move the service clock 5 days later.
-	svc.Now = func() time.Time { return time.Now().AddDate(0, 0, 5) }
-	for svc.now().Weekday() == time.Monday {
-		next := svc.now().AddDate(0, 0, 1)
-		svc.Now = func() time.Time { return next }
+	svc, items := setup(t)
+	add := func(title, deadline string) int64 {
+		r, err := svc.Save(ctx, SaveInput{Sources: ref(items["Go intern"]), Title: title, Type: "event",
+			Deadline: deadline, FitScore: score(60), FitReasons: []string{"x"}, NotDuplicate: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.SetStatus(ctx, r.OpportunityID, "interested", ""); err != nil {
+			t.Fatal(err)
+		}
+		return r.OpportunityID
 	}
-	res, err := svc.InProgressFocus(ctx)
-	if err != nil {
-		t.Fatal(err)
+	urgent := add("Хакатон скоро", "2026-12-01")
+	near := add("Конкурс за два тижні", "2026-12-15")
+	far := add("Стажування на літо", "2027-06-01")
+	none := add("Менторство без дати", "")
+	on := func(y, m, d int) map[int64]bool {
+		svc.Now = func() time.Time { return time.Date(y, time.Month(m), d, 10, 0, 0, 0, time.Local) }
+		res, err := svc.InProgressFocus(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[int64]bool{}
+		for _, c := range res.Cards {
+			got[c.ID] = true
+		}
+		return got
 	}
-	// "soon" deadline is relative to the fixed date, so only check the no-deadline card is held back.
-	for _, c := range res.Cards {
-		if c.ID == far.OpportunityID {
-			t.Fatalf("no deadline, no recent change, not Monday: must be hidden: %+v", res)
+	check := func(name string, got map[int64]bool, want ...int64) {
+		t.Helper()
+		ok := len(got) == len(want)
+		for _, id := range want {
+			ok = ok && got[id]
+		}
+		if !ok {
+			t.Errorf("%s: got %v, want %v", name, got, want)
 		}
 	}
-	if res.Hidden < 1 {
-		t.Fatalf("hidden: %+v", res)
+	check("Thu: answered today, nothing urgent", on(2026, 11, 26))
+	check("Sat: 3 days left", on(2026, 11, 28), urgent)
+	check("Mon of an odd week (49): near deadlines only", on(2026, 11, 30), urgent, near)
+	check("Mon of an even week (48): everything", on(2026, 11, 23), urgent, near, far, none)
+	svc.Now = func() time.Time { return time.Date(2026, 11, 22, 10, 0, 0, 0, time.Local) }
+	for id, when := range map[int64]string{far: "через 2 тижні", near: "10.12", urgent: "01.12"} {
+		if _, err := svc.Remind(ctx, id, when); err != nil {
+			t.Fatal(err)
+		}
 	}
+	check("snoozed cards stay away, even on Monday", on(2026, 11, 23), none)
+	check("urgent wins over snoozed", on(2026, 11, 28), urgent)
 }
 
 func TestDuplicateFuzzy(t *testing.T) {

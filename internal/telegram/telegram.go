@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -123,7 +124,7 @@ func (c *Client) Updates(ctx context.Context, offset int64, wait time.Duration) 
 // Send sends HTML text (split into 4000-char parts), as a reply when replyTo != 0.
 // silent = no notification sound (confirmations); the daily digest is sent loud by send_tg.py.
 func (c *Client) Send(ctx context.Context, chatID int64, html string, replyTo int64, silent bool) error {
-	for i, part := range chunks(html, 4000) {
+	for i, part := range chunks(html, MaxText) {
 		p := map[string]any{"chat_id": chatID, "text": part, "parse_mode": "HTML",
 			"link_preview_options": map[string]any{"is_disabled": true}, "disable_notification": silent}
 		if replyTo != 0 && i == 0 {
@@ -136,6 +137,14 @@ func (c *Client) Send(ctx context.Context, chatID int64, html string, replyTo in
 	return nil
 }
 
+// MaxText is the longest text (with tags) sent as one message; Telegram's limit is 4096.
+const MaxText = 4000
+
+const foldOpen, foldClose = "<blockquote expandable>", "</blockquote>"
+
+// chunks splits at line breaks. A fold that is open at the cut is closed and opened again
+// in the next part: Telegram rejects a message with an unclosed tag. The added tags
+// (about 40 characters) fit between MaxText and Telegram's limit.
 func chunks(s string, max int) []string {
 	var out []string
 	for utf8.RuneCountInString(s) > max {
@@ -150,5 +159,17 @@ func chunks(s string, max int) []string {
 		out = append(out, string(r[:cut]))
 		s = string(r[cut:])
 	}
-	return append(out, s)
+	out = append(out, s)
+	open := false
+	for i, part := range out {
+		if open {
+			part = foldOpen + strings.TrimPrefix(part, "\n")
+		}
+		open = strings.LastIndex(part, foldOpen) > strings.LastIndex(part, foldClose)
+		if open {
+			part += foldClose
+		}
+		out[i] = part
+	}
+	return out
 }

@@ -17,7 +17,7 @@ import (
 // Variant A: the code builds the digest (sections, dates, links, buttons);
 // the AI only writes text: fit_reasons per card ("💡") and an optional free note.
 
-const digestMaxButtons = 8
+const digestMaxButtons = 12
 
 var weekdaysUA = [...]string{"нд", "пн", "вт", "ср", "чт", "пт", "сб"}
 
@@ -43,13 +43,16 @@ func digestLine(n int, c opps.Card) string {
 		}
 		line += " — " + dl
 	}
-	if c.P >= 0 {
-		line += fmt.Sprintf(" · <code>%.0f%%</code>", c.P*100)
-	}
-	if len(c.FitReasons) > 0 {
+	if len(c.FitReasons) > 0 && c.Status == "new" { // answered cards need no arguments
 		line += "\n    <i>💡 " + html.EscapeString(clip(c.FitReasons[0], 90)) + "</i>"
 	}
 	return line
+}
+
+// foldedLine is one short line inside the "може бути" fold.
+func foldedLine(n int, c opps.Card) string {
+	c.FitReasons = nil
+	return digestLine(n, c)
 }
 
 // digest is one built digest. Fresh = new cards (marked shown after sending).
@@ -57,11 +60,22 @@ type digest struct {
 	Text   string
 	KB     [][]telegram.Button
 	Fresh  []int64
-	Urgent int // in-progress cards with a deadline today or tomorrow
+	Urgent int // in-progress cards with a deadline today or tomorrow, and last calls
+	// LastCall = shown before, never answered, deadline in 2 days: reminded once.
+	LastCall []int64
 }
 
-// buildDigest builds the digest. evening = short: only new cards and deadlines <= 1 day,
-// no "best open" fallback.
+// buildDigest builds the digest:
+//
+//	🔥 strong new cards, in detail
+//	💙 cards in progress that need something now (opps.InProgressFocus)
+//	⏳ cards he saw but never answered, 2 days before the deadline (once per card)
+//	👀 the other new cards, folded
+//	🎲 one hidden card to check the filter
+//
+// evening = short: strong new cards and deadlines <= 1 day; the rest waits for the morning
+// (it is not marked shown). Only on Mondays does an empty "new" section fall back to the
+// best open cards: on other days that list was the same five cards every morning.
 func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening bool) (digest, error) {
 	var d digest
 	focus, err := svc.InProgressFocus(ctx)
@@ -76,6 +90,7 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	for _, c := range all {
 		mine[c.ID] = true
 	}
+	monday := now.Weekday() == time.Monday && !evening
 	newTitle := "🔥 <b>Нове</b>"
 	run, err := svc.LatestMLRun(ctx)
 	if err != nil {
@@ -89,21 +104,49 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 			return d, err
 		}
 		fresh, explore = pick.Show, pick.Explore
+		if evening {
+			explore = nil
+		}
 	} else if fresh, err = svc.Top(ctx, 5, 40, true); err != nil {
 		return d, err
 	}
-	for _, c := range append(append([]opps.Card{}, fresh...), explore...) {
-		d.Fresh = append(d.Fresh, c.ID)
+	var strong, maybe []opps.Card
+	for _, c := range fresh {
+		switch {
+		case c.Strong():
+			strong = append(strong, c)
+		case !evening || (c.DaysLeft != nil && *c.DaysLeft <= 1): // tomorrow is too late for this one
+			maybe = append(maybe, c)
+		}
 	}
+	for _, cs := range [][]opps.Card{strong, maybe, explore} {
+		for _, c := range cs {
+			d.Fresh = append(d.Fresh, c.ID)
+		}
+	}
+	justNew := ids64(d.Fresh)
+	soon, err := svc.Upcoming(ctx, 2)
+	if err != nil {
+		return d, err
+	}
+	var lastCall []opps.Card
+	for _, c := range soon {
+		if !mine[c.ID] && !justNew[c.ID] && c.ReminderDue == "2d" && svc.Shown(ctx, c.ID) {
+			lastCall = append(lastCall, c)
+			d.LastCall = append(d.LastCall, c.ID)
+			d.Urgent++
+		}
+	}
+	called := ids64(d.LastCall)
 	var top []opps.Card
-	if len(fresh) == 0 && !evening { // nothing new: show the best open ones instead
+	if len(fresh) == 0 && monday { // nothing new: show the best open ones instead
 		newTitle = "🔥 <b>Під тебе</b> <i>(нового нема)</i>"
 		if top, err = svc.Top(ctx, 20, 50, false); err != nil {
 			return d, err
 		}
 		for _, c := range top {
-			if !mine[c.ID] && len(fresh) < 5 {
-				fresh = append(fresh, c)
+			if !mine[c.ID] && !called[c.ID] && len(strong) < 5 {
+				strong = append(strong, c)
 			}
 		}
 	}
@@ -140,14 +183,27 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 			ids = append(ids, c.ID)
 		}
 	}
-	section(newTitle, fresh)
+	section(newTitle, strong)
 	section("💙 <b>У роботі</b>", work)
-	if focus.Hidden > 0 && !evening {
-		fmt.Fprintf(&b, "\n<i>+ ще %d у роботі без термінових дедлайнів</i>\n", focus.Hidden)
+	section("⏳ <b>Останній шанс</b> <i>(ти ще не відповів)</i>", lastCall)
+	if len(maybe) > 0 { // folded: one tap opens it, nothing is lost
+		fmt.Fprintf(&b, "\n👀 <b>Може бути</b> (%d)\n<blockquote expandable>", len(maybe))
+		for i, c := range maybe {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			n++
+			b.WriteString(foldedLine(n, c))
+			ids = append(ids, c.ID)
+		}
+		b.WriteString("</blockquote>\n")
+	}
+	if focus.Hidden > 0 && monday {
+		fmt.Fprintf(&b, "\n<i>+ ще %d у роботі, час терпить: /top</i>\n", focus.Hidden)
 	}
 	section("🎲 <b>Перевірка</b> <i>(фільтр це сховав би. Треба було показати? 👍/👎 нижче)</i>", explore)
 	var review []opps.Card
-	if run != nil && now.Weekday() == time.Monday && !evening {
+	if run != nil && monday {
 		exclude := append([]int64{}, d.Fresh...)
 		if review, err = svc.HiddenForReview(ctx, pol, 7, 5, exclude); err != nil {
 			return d, err
@@ -157,7 +213,7 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 		}
 	}
 	section("🙈 <b>Сховані за тиждень — точно?</b> <i>(найближчі до порогу, 👍/👎 нижче)</i>", review)
-	if run != nil && (pick.Hidden > 0 || pick.Waiting > 0) {
+	if run != nil && monday && (pick.Hidden > 0 || pick.Waiting > 0) {
 		who := "правило fit&lt;15" // HTML: a bare "<" makes Telegram reject the whole digest
 		if pol.UseModel {
 			who = "модель"
@@ -165,15 +221,17 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 		fmt.Fprintf(&b, "\n<i>🧠 %s сховало %d, ще %d чекають наступного дайджесту · /ml</i>\n", who, pick.Hidden, pick.Waiting)
 	}
 	if n == 0 {
-		b.WriteString("\nСьогодні нічого нового.\n")
+		b.WriteString("\nНічого нового і нічого термінового. Радар працює ✓\n")
 	}
-	if now.Weekday() == time.Monday && !evening {
+	if monday {
 		if s, err := svc.Stats(ctx, 7); err == nil {
 			fmt.Fprintf(&b, "\n📊 Тиждень: знайдено %d → карток %d → показано %d → цікаво %d → подав %d\n",
 				s.RawNew, s.Cards, s.Shown, s.Interested, s.Applied)
 		}
 	}
-	b.WriteString("\n<i>Тисни номер — відкрию картку.</i>")
+	if len(ids) > 0 {
+		b.WriteString("\n<i>Тисни номер — відкрию картку.</i>")
+	}
 	var row []telegram.Button
 	for i, id := range ids {
 		if i == digestMaxButtons {
@@ -198,6 +256,14 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 	check(review, ":r")
 	d.Text = strings.TrimSpace(b.String())
 	return d, nil
+}
+
+func ids64(ids []int64) map[int64]bool {
+	m := map[int64]bool{}
+	for _, id := range ids {
+		m[id] = true
+	}
+	return m
 }
 
 // digestSend is the daily step after collect + normalize: the code builds and sends
@@ -246,6 +312,9 @@ func digestSend(ctx context.Context, st *store.Store, note, noteFile string) err
 	var markErr error
 	if len(d.Fresh) > 0 {
 		_, markErr = b.svc.MarkShown(ctx, d.Fresh)
+	}
+	for _, id := range d.LastCall {
+		markErr = errors.Join(markErr, b.svc.MarkReminded(ctx, id, "2d"))
 	}
 	if _, err := b.svc.DigestSent(ctx); err != nil {
 		return errors.Join(err, markErr)

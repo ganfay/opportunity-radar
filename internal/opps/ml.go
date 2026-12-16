@@ -16,12 +16,21 @@ import (
 // model only orders. Either way a few hidden cards go out as 🎲, so we learn what
 // the filter misses.
 
-// ExploreShare of the hidden fresh cards go out as 🎲 (at least 1 when any is hidden).
 const (
-	ExploreShare = 0.3
-	ExploreMax   = 2
+	// ExploreMax hidden fresh cards go out as 🎲 in a morning digest. One is enough: of 32
+	// labeled cards under the fit floor the student wanted none (16.12.2026), so this
+	// only guards against the filter going wrong later.
+	ExploreMax   = 1
 	DigestMaxNew = 8 // more than this waits for the next digest (still fresh)
+	StrongFit    = 50
 )
+
+// Strong cards open the digest; the other cards the filter keeps are folded under
+// them ("може бути"), so nothing is lost but they do not shout. A plain rule, because on
+// 103 labeled cards no model beat it: strong = 24 wanted of 31, folded = 8 of 40.
+func (c Card) Strong() bool {
+	return c.FitScore >= StrongFit || c.Type == "grant" || c.Type == "internship" || c.Type == "practice"
+}
 
 type MLRun struct {
 	Version   string          `json:"model_version"`
@@ -63,11 +72,14 @@ func (p Policy) Hides(c Card) bool {
 	return c.FitScore < MinCardFit
 }
 
-// rank: scored cards by P, unscored ones (score.py failed) after them by fit:
+// rank: strong cards first, then scored cards by P, unscored ones (score.py failed) after them by fit:
 // the two scales are not comparable.
 func rank(cs []Card) {
 	sort.SliceStable(cs, func(i, j int) bool {
 		a, b := cs[i], cs[j]
+		if a.Strong() != b.Strong() {
+			return a.Strong()
+		}
 		if (a.P >= 0) != (b.P >= 0) {
 			return a.P >= 0
 		}
@@ -128,7 +140,7 @@ func (s *Service) LatestMLRun(ctx context.Context) (*MLRun, error) {
 
 // ModelPick is the filter's choice among fresh cards.
 type ModelPick struct {
-	Show    []Card // not hidden by the policy, best first, max DigestMaxNew
+	Show    []Card // not hidden by the policy, strong first, max DigestMaxNew
 	Explore []Card // 🎲: random hidden ones
 	Hidden  int    // hidden and not explored
 	Waiting int    // shown but over DigestMaxNew: next digest
@@ -156,7 +168,7 @@ func (s *Service) PickFresh(ctx context.Context, pol Policy, rnd *rand.Rand) (Mo
 	}
 	mp.Show = show
 	if len(hidden) > 0 {
-		k := min(max(int(float64(len(hidden))*ExploreShare), 1), ExploreMax)
+		k := min(len(hidden), ExploreMax)
 		if rnd == nil {
 			rnd = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
 		}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ganfay/opportunity-radar/internal/google"
 	"github.com/ganfay/opportunity-radar/internal/opps"
@@ -188,12 +189,36 @@ func (b *bot) callback(ctx context.Context, q *telegram.CallbackQuery) {
 	_ = b.tg.AnswerCallback(ctx, q.ID, toast)
 }
 
+const workMsgKey = "tg_work_msg"
+
+// show puts text into the one "working" message instead of sending a new message for
+// every tap. The working message is reused while it is below the tapped one (so the
+// student sees it change); otherwise a new one is sent and remembered.
+func (b *bot) show(ctx context.Context, tapped int64, text string, kb [][]telegram.Button) error {
+	last, err := b.st.GetKV(ctx, workMsgKey)
+	if err != nil {
+		return err
+	}
+	if id, _ := strconv.ParseInt(last, 10, 64); id > tapped && utf8.RuneCountInString(text) <= telegram.MaxText {
+		err := b.tg.Edit(ctx, b.chatID, id, text, kb)
+		if err == nil || strings.Contains(err.Error(), "message is not modified") {
+			return nil
+		}
+		// deleted or too old to edit: send a new one
+	}
+	id, err := b.tg.SendKB(ctx, b.chatID, text, kb, true)
+	if err != nil {
+		return err
+	}
+	return b.st.SetKV(ctx, workMsgKey, strconv.FormatInt(id, 10))
+}
+
 func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error) {
 	if strings.HasPrefix(data, "L:") {
 		return b.labelTap(ctx, msgID, data)
 	}
 	if data == "all" {
-		return "", b.tg.Send(ctx, b.chatID, tgTop(ctx, b.svc), 0, true)
+		return "", b.show(ctx, msgID, tgTop(ctx, b.svc), nil)
 	}
 	parts := strings.Split(data, ":")
 	if len(parts) < 2 {
@@ -235,8 +260,7 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		if err != nil {
 			return "", err
 		}
-		_, err = b.tg.SendKB(ctx, b.chatID, cardView(c, ""), cardButtons(c), true)
-		return "", err
+		return "", b.show(ctx, msgID, cardView(c, ""), cardButtons(c))
 	case "y":
 		if err := b.svc.SetStatus(ctx, id, "applying", ""); err != nil {
 			return "", err

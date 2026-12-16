@@ -237,7 +237,7 @@ func radarTools(svc *opps.Service) []mcp.Tool {
 		{
 			Name: "in_progress",
 			Description: "Cards the student marked interested/applying that are still open, filtered for the digest: " +
-				"cards = deadline within 7 days, status changed in the last 3 days, or Monday (weekly review of all). " +
+				"cards = deadline within 3 days; on Mondays also deadlines within 30 days, and every second Monday the rest. " +
 				"hidden = how many others are held back (they are in /top). Show cards; if hidden > 0 add one line about them.",
 			InputSchema: schema(map[string]any{}),
 			Handler: mcp.Typed(func(ctx context.Context, _ struct{}) (any, error) {

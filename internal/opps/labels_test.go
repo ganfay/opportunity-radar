@@ -16,6 +16,10 @@ func TestLabelFor(t *testing.T) {
 		{"skipped", "вік / умови", 0, true},
 		{"skipped", "не встигаю на жаль", 1, true}, // topic is right, no time
 		{"skipped", "нема часу", 1, true},
+		{"skipped", "взагалі цікава штука але немаю зараз вільного часу", 1, true},
+		{"skipped", "не встигаю але цікаво", 1, true},
+		{"skipped", "нема часу + не прям шоб так цікаво", 0, true}, // the topic is not interesting: wins over "no time"
+		{"skipped", "взнав детальніше і поняв шо нецікаво буде", 0, true},
 		{"skipped", "вже зробив", 1, true},
 		{"skipped", "вже", 1, true},
 		{"skipped", "дубль #3", 0, false},
@@ -260,5 +264,16 @@ func TestFitFloorFollowsUpdates(t *testing.T) {
 	}
 	if status() != "new" {
 		t.Fatalf("re-scored 80: status %q, want new", status())
+	}
+}
+
+func TestStrongCardsFirst(t *testing.T) {
+	cs := []Card{{ID: 1, Type: "event", FitScore: 40, P: 0.9}, {ID: 2, Type: "grant", FitScore: 20, P: 0.2},
+		{ID: 3, Type: "event", FitScore: 50, P: 0.5}, {ID: 4, Type: "job", FitScore: 49, P: -1}}
+	rank(cs)
+	for i, want := range []int64{3, 2, 1, 4} {
+		if cs[i].ID != want {
+			t.Fatalf("order %+v", cs)
+		}
 	}
 }

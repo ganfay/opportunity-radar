@@ -13,8 +13,18 @@ import (
 // Reminders are decided and sent by code, not by the AI digest: "#29 нагадай"
 // must work even when the daily automation is down.
 
-// RemindLead is how many days before the deadline "#id нагадай" fires.
-const RemindLead = 3
+// RemindLead is how many days before the deadline "#id нагадай" fires when the
+// deadline is `left` days away: a far deadline needs time to prepare, and a card for
+// next summer must not come back every few days.
+func RemindLead(left int) int {
+	switch {
+	case left > 60:
+		return 30
+	case left >= 14:
+		return 7
+	}
+	return 3
+}
 
 // RemindNoDeadline is the delay for cards without a deadline.
 const RemindNoDeadline = 3
@@ -22,12 +32,13 @@ const RemindNoDeadline = 3
 var (
 	reDayMonth = regexp.MustCompile(`\b(\d{1,2})\.(\d{1,2})\b`)
 	reInDays   = regexp.MustCompile(`(?:через\s+)?(\d{1,2})\s*(?:дн|день|дні|днів|d\b)`)
+	reInMonth  = regexp.MustCompile(`через\s+місяць`)
 	reInWeeks  = regexp.MustCompile(`(?:через\s+)?(\d{1,2})?\s*(?:тижн|тиждень|тижд|w\b)`)
 )
 
 // RemindDate picks the local date for a reminder. hint is what the student wrote
 // after "нагадай": "10.12", "завтра", "через 2 дні", "через 2 тижні" / "через тиждень",
-// or anything else (default rule).
+// "через місяць", or anything else (default rule).
 // Default: RemindLead days before the deadline (never in the past), or in
 // RemindNoDeadline days when there is no deadline.
 func RemindDate(today time.Time, deadline, hint string) string {
@@ -68,11 +79,14 @@ func RemindDate(today time.Time, deadline, hint string) string {
 			return today.AddDate(0, 0, 7*n).Format(dateLayout)
 		}
 	}
+	if reInMonth.MatchString(h) {
+		return today.AddDate(0, 1, 0).Format(dateLayout)
+	}
 	dl, err := time.Parse(dateLayout, deadline)
 	if err != nil {
 		return today.AddDate(0, 0, RemindNoDeadline).Format(dateLayout)
 	}
-	at := dl.AddDate(0, 0, -RemindLead)
+	at := dl.AddDate(0, 0, -RemindLead(int(dl.Sub(today).Hours()/24)))
 	if at.Before(tomorrow) {
 		at = tomorrow
 	}
@@ -255,22 +269,37 @@ type InProgressResult struct {
 	Hidden int    `json:"hidden"`
 }
 
-// InProgressFocus filters InProgress for the digest: a card is shown when its
-// deadline is within 7 days, its status changed in the last 3 days, it has a
-// reminder due, or it is Monday (weekly review of everything). The rest is counted
-// in Hidden and stays available in /top.
+// In the digest every day once the deadline is this close; FocusNearDays away or
+// less: in the weekly review (Monday); farther or no deadline: every second Monday.
+const (
+	FocusUrgentDays = 3
+	FocusNearDays   = 30
+)
+
+// InProgressFocus filters InProgress for the digest. The student already answered
+// these cards, so a card comes back only when there is something to do about it:
+//
+//	deadline in <= 3 days                        every day
+//	deadline in <= 30 days                       Mondays
+//	later or no deadline (a summer internship)   every second Monday
+//	snoozed (reminder set for a later day)       not before the reminder, unless urgent
+//
+// The rest is counted in Hidden and stays available in /top.
 func (s *Service) InProgressFocus(ctx context.Context) (InProgressResult, error) {
 	all, err := s.InProgress(ctx)
 	if err != nil {
 		return InProgressResult{}, err
 	}
 	res := InProgressResult{Cards: []Card{}}
-	now := s.now()
-	monday := now.Local().Weekday() == time.Monday
-	recent := now.UTC().AddDate(0, 0, -3).Format(time.RFC3339)
+	now := s.now().Local()
+	monday := now.Weekday() == time.Monday
+	_, week := now.ISOWeek()
+	today := now.Format(dateLayout)
 	for _, c := range all {
-		soon := c.DaysLeft != nil && *c.DaysLeft <= 7
-		if monday || soon || c.StatusAt >= recent {
+		urgent := c.DaysLeft != nil && *c.DaysLeft <= FocusUrgentDays
+		near := c.DaysLeft != nil && *c.DaysLeft <= FocusNearDays
+		snoozed := s.PendingReminder(ctx, c.ID) > today
+		if urgent || (monday && !snoozed && (near || week%2 == 0)) {
 			res.Cards = append(res.Cards, c)
 		} else {
 			res.Hidden++

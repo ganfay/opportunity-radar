@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -18,7 +19,23 @@ import (
 const RawAuditSize = 30
 
 // timeReasons: "skipped, but the topic is right" (no time, later, already done).
-var timeReasons = []string{"не встига", "нема часу", "немає часу", "пізніше", "later", "вже зробив", "вже подав", "вже був", "вже є"}
+var timeReasons = []string{"не встига", "пізніше", "later", "вже зробив", "вже подав", "вже був", "вже є"}
+
+var (
+	noTime = regexp.MustCompile(`нема[єю]?\s[^,.;]{0,25}час`) // "нема часу", "немаю зараз вільного часу"
+	dull   = regexp.MustCompile(`не\s([^,.;]{0,20})цікав`)    // "не цікаво", "не прям шоб так цікаво"
+)
+
+// notInterested: the reason says the topic itself is not interesting. It wins over "no
+// time" in the same reason ("нема часу + не прям шоб так цікаво").
+func notInterested(reason string) bool {
+	if strings.Contains(reason, "нецікав") {
+		return true
+	}
+	m := dull.FindStringSubmatch(reason)
+	// "не встигаю але цікаво" is the opposite
+	return m != nil && !strings.Contains(m[1], "встиг") && !strings.Contains(m[1], "але")
+}
 
 // LabelFor maps a status change to a label. ok = false: the event says nothing
 // about what the owner wants to see (system skips, duplicates, new/seen).
@@ -33,7 +50,10 @@ func LabelFor(status, reason string) (label int, ok bool) {
 		if strings.HasPrefix(r, "source:") || strings.Contains(r, "дубл") || strings.Contains(r, "duplicate") {
 			return 0, false
 		}
-		if r == "вже" {
+		if notInterested(r) {
+			return 0, true
+		}
+		if r == "вже" || noTime.MatchString(r) {
 			return 1, true
 		}
 		for _, w := range timeReasons {

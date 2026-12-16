@@ -30,6 +30,12 @@ The model switches itself on in the nightly run the day it keeps recall and beat
 Accuracy is shown but never optimized: with ~25% wanted cards, "hide everything" scores 75% accuracy
 and misses everything.
 
+**Less noise (16.12.2026).** Replaying 20 days of history (two digests a day) under the old and the new digest
+rules: cards in plain sight 167 → 48, repeats of a card already seen 89 → 16, messages 34 → 28. Of the 103 labeled
+cards the strong tier holds 24 wanted of 31, the fold 8 of 40, the hidden part 0 of 32. The tier rule was chosen on these
+same labels, so expect somewhat worse on new cards. No model variant beat the plain fit score (95% interval
+of the PR-AUC difference includes 0 for all six). Replay: `cmd/radar/replay_test.go`.
+
 ## How it works
 
 ```mermaid
@@ -55,8 +61,11 @@ flowchart LR
    that the post has not changed since it was read, that the link is copied from the source (not
    invented), and duplicates.
 3. **Model** (`ml/`, Python) scores each card: P(the student wants to see it).
-4. **Digest** (Go) twice a day: cards the filter keeps (best first, max 8), cards in progress, and
-   deadline reminders. A tap on a card puts its deadline into Google Calendar.
+4. **Digest** (Go) twice a day. Strong cards (fit ≥ 50, or a grant / internship / practice) come first in
+   detail, the other cards the filter keeps are folded under "може бути", and nothing is repeated without a
+   reason: an answered card comes back 3 days before its deadline or in the Monday review, an
+   unanswered one gets a single last call. A tap opens the card in one working message and puts its deadline
+   into Google Calendar.
 
 ## The ML part
 

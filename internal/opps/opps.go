@@ -827,6 +827,13 @@ func (s *Service) MarkShown(ctx context.Context, ids []int64) (int, error) {
 	return n, tx.Commit()
 }
 
+// Shown: the card was already in a digest.
+func (s *Service) Shown(ctx context.Context, id int64) bool {
+	var n int
+	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM digest_shown WHERE opportunity_id = ?`, id).Scan(&n)
+	return n > 0
+}
+
 // Find searches cards by title, org or link (for merging duplicates).
 func (s *Service) Find(ctx context.Context, query string, limit int) ([]Card, error) {
 	query = strings.TrimSpace(query)
