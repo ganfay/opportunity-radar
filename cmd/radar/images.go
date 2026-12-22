@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -14,10 +15,15 @@ import (
 )
 
 // saveImages downloads the pictures the store does not have yet. Pictures are a nice
-// extra: a failure is logged, but it never makes the run unhealthy.
-func saveImages(ctx context.Context, st *store.Store, c collector.Collector, items []collector.Item) {
+// extra: a failure is logged, but it never makes the run unhealthy, and after `limit` the
+// rest waits for the next run. Only files that will never work are not tried again.
+func saveImages(ctx context.Context, st *store.Store, c collector.Collector, items []collector.Item, limit time.Duration) {
 	f, ok := c.(collector.ImageFetcher)
 	if !ok {
+		return
+	}
+	if err := st.DropRemovedImages(ctx, c.Name(), items); err != nil {
+		fmt.Fprintln(os.Stderr, "images:", err)
 		return
 	}
 	want, err := st.WantedImages(ctx, c.Name(), items)
@@ -25,6 +31,8 @@ func saveImages(ctx context.Context, st *store.Store, c collector.Collector, ite
 		fmt.Fprintln(os.Stderr, "images:", err)
 		return
 	}
+	dl, cancel := context.WithTimeout(ctx, limit) // downloads only: what has arrived is still saved
+	defer cancel()
 	type result struct {
 		w             store.WantedImage
 		data          []byte
@@ -37,7 +45,7 @@ func saveImages(ctx context.Context, st *store.Store, c collector.Collector, ite
 		workers.Go(func() {
 			for w := range jobs {
 				r := result{w: w}
-				if r.data, r.err = f.FetchImage(ctx, w.Image); r.err == nil {
+				if r.data, r.err = f.FetchImage(dl, w.Image); r.err == nil {
 					r.data, r.width, r.height, r.err = picture.Shrink(r.data)
 				}
 				results <- r
@@ -51,29 +59,33 @@ func saveImages(ctx context.Context, st *store.Store, c collector.Collector, ite
 		for _, w := range want {
 			select {
 			case jobs <- w:
-			case <-ctx.Done():
+			case <-dl.Done():
 				return
 			}
 		}
 	}()
-	saved, failed := 0, 0
+	saved := 0
 	for r := range results {
-		if ctx.Err() != nil {
-			continue // stopped by the user: not a failed attempt
-		}
 		if r.err != nil {
+			if dl.Err() != nil {
+				continue // stopped or out of time: nothing is wrong with the file
+			}
 			fmt.Fprintf(os.Stderr, "images: %s: %v\n", r.w.Image.Key, r.err)
-			r.data = nil
-			failed++
-		} else {
-			saved++
+			if errors.Is(r.err, collector.ErrImageGone) || errors.Is(r.err, picture.ErrNotPicture) {
+				if err := st.MarkBadImage(ctx, r.w.RawItemID, r.w.Image.Key); err != nil {
+					fmt.Fprintln(os.Stderr, "images:", err)
+				}
+			}
+			continue
 		}
 		if err := st.SaveImage(ctx, r.w.RawItemID, r.w.Image.Key, r.data, r.width, r.height); err != nil {
 			fmt.Fprintln(os.Stderr, "images:", err)
+			continue
 		}
+		saved++
 	}
 	if len(want) > 0 {
-		fmt.Printf("%s images: saved %d, failed %d\n", c.Name(), saved, failed)
+		fmt.Printf("%s images: saved %d of %d\n", c.Name(), saved, len(want))
 	}
 }
 
@@ -101,6 +113,6 @@ func imagesCmd(ctx context.Context, st *store.Store, args []string, logf func(st
 	if err != nil {
 		return err
 	}
-	saveImages(ctx, st, c, items)
+	saveImages(ctx, st, c, items, 30*time.Minute)
 	return nil
 }

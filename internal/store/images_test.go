@@ -42,31 +42,60 @@ func TestImages(t *testing.T) {
 		t.Fatalf("wanted: %+v", w)
 	}
 	id := w[0].RawItemID
-	save := func(key string, data []byte) {
+	check := func(err error) {
 		t.Helper()
-		if err := s.SaveImage(ctx, id, key, data, 1, 1); err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	for range maxImageAttempts {
-		if len(wanted("k1")) != 1 {
-			t.Fatal("gave up too early")
-		}
-		save("k1", nil)
+	check(s.MarkBadImage(ctx, id, "k1"))
+	if len(wanted("k1")) != 0 || len(wanted("k2")) != 1 {
+		t.Fatal("a bad file is skipped, another file is not")
 	}
-	if len(wanted("k1")) != 0 {
-		t.Fatal("tries a broken picture forever")
-	}
-	if len(wanted("k2")) != 1 {
-		t.Fatal("a new file must get its own tries")
-	}
-	save("k2", []byte("jpeg"))
+	check(s.SaveImage(ctx, id, "k2", []byte("jpeg"), 1, 1))
 	if len(wanted("k2")) != 0 || len(wanted("k3")) != 1 {
 		t.Fatal("stored picture: only another file is wanted")
 	}
-	save("k3", nil) // the replacement failed: the old picture stays
+	check(s.MarkBadImage(ctx, id, "k3")) // a bad replacement: the old picture stays, k4 gets its chance
 	var data string
-	if err := s.db.QueryRow(`SELECT data FROM raw_images WHERE raw_item_id = ?`, id).Scan(&data); err != nil || data != "jpeg" {
-		t.Fatalf("%q %v", data, err)
+	check(s.db.QueryRow(`SELECT data FROM raw_images WHERE raw_item_id = ?`, id).Scan(&data))
+	if data != "jpeg" || len(wanted("k3")) != 0 || len(wanted("k4")) != 1 {
+		t.Fatalf("after a bad replacement: %q", data)
+	}
+	check(s.DropRemovedImages(ctx, "slack", []collector.Item{item("a", "k2"), item("b", "")}))
+	if len(wanted("k2")) != 0 {
+		t.Fatal("dropped a picture that is still there")
+	}
+	check(s.DropRemovedImages(ctx, "slack", []collector.Item{item("a", "")}))
+	if len(wanted("k2")) != 1 {
+		t.Fatal("the picture was removed from the post but is still stored")
+	}
+}
+
+// The bot, the collector and the board can start together after an update.
+func TestManyProcessesMigrateAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	old, err := Open(path) // a database from before the last migration
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.Exec(`DROP TABLE raw_images; DELETE FROM schema_migrations WHERE name LIKE '%012_images.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	errs := make(chan error, 6)
+	for range cap(errs) {
+		go func() {
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
 	}
 }

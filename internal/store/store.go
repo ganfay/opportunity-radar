@@ -67,11 +67,14 @@ func (s *Store) migrate() error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&n); err != nil {
-			return err
+		applied := func(q interface{ QueryRow(string, ...any) *sql.Row }) (bool, error) {
+			var n int
+			err := q.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&n)
+			return n > 0, err
 		}
-		if n > 0 {
+		if ok, err := applied(s.db); err != nil {
+			return err
+		} else if ok {
 			continue
 		}
 		src, err := migrationsFS.ReadFile(name)
@@ -81,6 +84,14 @@ func (s *Store) migrate() error {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
+		}
+		// Again, now with the write lock: another process may have just done it.
+		if ok, err := applied(tx); err != nil || ok {
+			tx.Rollback()
+			if err != nil {
+				return err
+			}
+			continue
 		}
 		if _, err := tx.Exec(string(src)); err != nil {
 			tx.Rollback()

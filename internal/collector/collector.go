@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 )
 
 // Item is one unit of source content: a database row, a page section, a Slack message.
@@ -27,6 +28,9 @@ type Image struct {
 	Key string // stable id of the file in the source
 	URL string
 }
+
+// ErrImageGone: the file was deleted; asking again is useless. Any other error may pass.
+var ErrImageGone = errors.New("the file is gone")
 
 // ImageFetcher is a collector that can download the pictures it found.
 type ImageFetcher interface {

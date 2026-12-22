@@ -403,7 +403,7 @@ func (s *server) image(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-cache") // ask every time: after logout it must not open
 	w.Header().Set("ETag", strconv.Quote(key))
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }

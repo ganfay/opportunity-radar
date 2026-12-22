@@ -449,7 +449,7 @@ func collect(ctx context.Context, st *store.Store, c collector.Collector) error 
 	if err != nil {
 		return fmt.Errorf("save run: %w", err)
 	}
-	saveImages(ctx, st, c, res.Items)
+	saveImages(ctx, st, c, res.Items, time.Minute)
 	fmt.Printf("%s run #%d in %s: seen %d, new %d, changed %d, gone %d\n",
 		c.Name(), stats.RunID, time.Since(started).Round(time.Second), stats.Seen, stats.New, stats.Changed, stats.Gone)
 	for _, a := range alerts {

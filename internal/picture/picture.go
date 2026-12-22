@@ -14,17 +14,21 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"sync"
 )
 
 const (
 	MaxBytes  = 12 << 20
-	maxPixels = 40_000_000 // a small file can unpack into gigabytes
+	maxPixels = 20_000_000 // a small file can unpack into gigabytes
 	maxSide   = 1000
 	quality   = 82
 )
 
 // ErrNotPicture: the bytes are not a PNG, JPEG or GIF we can use.
 var ErrNotPicture = errors.New("not a usable picture")
+
+// one: an unpacked picture can take 200 MB, so they are never unpacked in parallel.
+var one sync.Mutex
 
 // Shrink decodes data and returns a JPEG with the longer side at most 1000 px.
 func Shrink(data []byte) (out []byte, w, h int, err error) {
@@ -38,6 +42,8 @@ func Shrink(data []byte) (out []byte, w, h int, err error) {
 	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxPixels/cfg.Height {
 		return nil, 0, 0, fmt.Errorf("%w: %dx%d", ErrNotPicture, cfg.Width, cfg.Height)
 	}
+	one.Lock()
+	defer one.Unlock()
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: %v", ErrNotPicture, err)

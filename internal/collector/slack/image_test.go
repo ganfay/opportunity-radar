@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +23,15 @@ func TestFetchImage(t *testing.T) {
 			http.Redirect(w, r, stranger.URL+"/login", http.StatusFound)
 			return
 		}
+		switch r.URL.Path {
+		case "/gone":
+			http.NotFound(w, r)
+			return
+		case "/login-page":
+			w.Header().Set("Content-Type", "text/html")
+		default:
+			w.Header().Set("Content-Type", "image/png")
+		}
 		w.Write([]byte("bytes"))
 	}))
 	defer files.Close()
@@ -36,6 +46,12 @@ func TestFetchImage(t *testing.T) {
 	}
 	if _, err := c.FetchImage(t.Context(), collector.Image{Key: "F2", URL: files.URL + "/away"}); err == nil {
 		t.Error("a redirect must be an error")
+	}
+	if _, err := c.FetchImage(t.Context(), collector.Image{Key: "F2", URL: files.URL + "/gone"}); !errors.Is(err, collector.ErrImageGone) {
+		t.Errorf("404: %v", err)
+	}
+	if _, err := c.FetchImage(t.Context(), collector.Image{Key: "F2", URL: files.URL + "/login-page"}); err == nil || errors.Is(err, collector.ErrImageGone) {
+		t.Errorf("login page: %v, want an error that may pass", err)
 	}
 	c.Client.testFiles = ""
 	for _, u := range []string{stranger.URL, "http://files.slack.com/x", "https://files.slack.com.evil.example/x",

@@ -42,8 +42,14 @@ func (c *Client) FetchImage(ctx context.Context, img collector.Image) ([]byte, e
 		return nil, fmt.Errorf("slack file %s: network error", img.Key)
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
+		return nil, fmt.Errorf("slack file %s: %w", img.Key, collector.ErrImageGone)
+	}
 	if res.StatusCode != http.StatusOK { // a redirect means "log in"
 		return nil, fmt.Errorf("slack file %s: HTTP %d", img.Key, res.StatusCode)
+	}
+	if t := res.Header.Get("Content-Type"); !strings.HasPrefix(t, "image/") { // a login or error page
+		return nil, fmt.Errorf("slack file %s: got %.40q, not a picture", img.Key, t)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, picture.MaxBytes+1))
 	if err != nil {

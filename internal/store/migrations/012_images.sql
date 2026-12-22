@@ -3,10 +3,10 @@
 -- small re-encoded JPEG, never the original file.
 CREATE TABLE raw_images (
     raw_item_id INTEGER PRIMARY KEY REFERENCES raw_items (id) ON DELETE CASCADE,
-    key         TEXT    NOT NULL,           -- id of the file in the source: another file = download again
-    data        BLOB,                       -- JPEG; NULL = not downloaded (yet)
+    key         TEXT    NOT NULL DEFAULT '', -- id of the stored file in the source: another file = download again
+    data        BLOB,                       -- JPEG; NULL = none
+    bad_key     TEXT    NOT NULL DEFAULT '', -- the last file that is deleted or not a picture: never tried again
     width       INTEGER NOT NULL DEFAULT 0,
     height      INTEGER NOT NULL DEFAULT 0,
-    attempts    INTEGER NOT NULL DEFAULT 0, -- failed downloads: we stop after a few
     updated_at  TEXT    NOT NULL
 );
