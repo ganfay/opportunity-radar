@@ -145,3 +145,44 @@ func TestRepeatedMoveRecordsNothing(t *testing.T) {
 		t.Fatalf("%d events (%v), want 1", n, err)
 	}
 }
+
+func TestUndoTellsAnswersFromStatuses(t *testing.T) {
+	s, _ := setup(t)
+	for _, c := range []struct {
+		origin, note string
+		keep         bool
+	}{
+		{"backfill", "interested", false}, // comes from an old status
+		{"backfill", "good_pick: x", true},
+		{"status", "new later", true}, // "#id пізніше": show it again
+		{"review", "", true},
+	} {
+		id := addCard(t, s, c.origin+c.note, "", "", 50)
+		one := 1
+		if err := s.addLabel(ctx, s.DB, id, 0, &one, c.origin, c.note); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range [][2]string{{"new", "applying"}, {"applying", "new"}} {
+			if err := s.MoveStatus(ctx, id, m[0], m[1], ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if l, _ := lastLabel(t, s, id); l.Valid != c.keep {
+			t.Errorf("%s %q: label %+v, keep = %v", c.origin, c.note, l, c.keep)
+		}
+	}
+}
+
+func TestSkipOverAnotherSkip(t *testing.T) {
+	s, _ := setup(t)
+	id := addCard(t, s, "card", "", "", 50)
+	if err := s.SetStatus(ctx, id, "skipped", "source: closed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveStatus(ctx, id, "new", "skipped", "не мій профіль"); !errors.Is(err, ErrStatusChanged) {
+		t.Fatalf("his reason was dropped silently: %v", err)
+	}
+	if err := s.MoveStatus(ctx, id, "new", "skipped", "source: closed"); err != nil {
+		t.Fatalf("the same skip twice: %v", err)
+	}
+}

@@ -27,6 +27,7 @@ for (const form of document.querySelectorAll('form[action^="/cards/"]')) {
       return;
     }
     sending = true;
+    setTimeout(() => { sending = false; }, 5000); // the request was stopped (Esc): allow another try
     const card = form.action.match(/\/cards\/(\d+)\//)[1];
     sessionStorage.setItem(placeKey, JSON.stringify({ card, y: scrollY, x: board ? board.scrollLeft : 0 }));
   });

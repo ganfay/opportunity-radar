@@ -45,11 +45,13 @@ func (s *Service) MoveStatus(ctx context.Context, id int64, from, to, reason str
 		return err
 	}
 	defer tx.Rollback()
-	var now string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT status FROM opportunity_status WHERE opportunity_id = ?), 'new')`, id).Scan(&now); err != nil {
+	now, nowReason := "new", ""
+	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(reason, '') FROM opportunity_status WHERE opportunity_id = ?`, id).Scan(&now, &nowReason)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if now == to {
+	// Skipped by someone else for another reason is not the same move: his reason is training data.
+	if now == to && (to != "skipped" || nowReason == reason) {
 		return nil
 	}
 	if now != from {
@@ -70,13 +72,18 @@ func (s *Service) MoveStatus(ctx context.Context, id int64, from, to, reason str
 	return tx.Commit()
 }
 
+// explicitLabel: he gave this answer himself (👍/👎, /label, "#id пізніше"); the rest is
+// implied by a status, either live ("status") or from the history ("backfill").
+const explicitLabel = `(origin NOT IN ('status', 'backfill') OR COALESCE(note, '') = 'new later'
+	OR COALESCE(note, '') LIKE 'good_pick%' OR COALESCE(note, '') LIKE 'missed%')`
+
 // unlabelStatus: the card is back to "not answered", so the label its old status implied
 // must not train the model. His last explicit answer (👍/👎, /label) counts again;
 // without one the label becomes empty ("не знаю").
 func (s *Service) unlabelStatus(ctx context.Context, tx *sql.Tx, id int64) error {
-	var origin string
-	err := tx.QueryRowContext(ctx, `SELECT origin FROM labels WHERE opportunity_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&origin)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && origin != "status") {
+	var explicit bool
+	err := tx.QueryRowContext(ctx, `SELECT `+explicitLabel+` FROM labels WHERE opportunity_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&explicit)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && explicit) {
 		return nil
 	}
 	if err != nil {
@@ -84,7 +91,7 @@ func (s *Service) unlabelStatus(ctx context.Context, tx *sql.Tx, id int64) error
 	}
 	r, err := tx.ExecContext(ctx, `INSERT INTO labels (opportunity_id, label, origin, note, created_at)
 		SELECT opportunity_id, label, origin, note, ? FROM labels
-		WHERE opportunity_id = ? AND origin <> 'status' ORDER BY id DESC LIMIT 1`, s.stamp(), id)
+		WHERE opportunity_id = ? AND `+explicitLabel+` ORDER BY id DESC LIMIT 1`, s.stamp(), id)
 	if err != nil {
 		return err
 	}
