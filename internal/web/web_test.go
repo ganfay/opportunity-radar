@@ -109,7 +109,7 @@ func TestNothingWithoutLogin(t *testing.T) {
 	for _, c := range []*http.Cookie{nil, {Name: cookieName, Value: "guess"}, {Name: cookieName, Value: ""}} {
 		for _, req := range [][2]string{{"GET", "/"}, {"GET", "/deadlines"}, {"POST", path}} {
 			res := s.do(req[0], req[1], url.Values{"from": {"new"}, "status": {"applied"}}, c)
-			if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/login" || strings.Contains(body(res), "Secret") {
+			if res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(res.Header.Get("Location"), "/login") || strings.Contains(body(res), "Secret") {
 				t.Errorf("%v: %d %q", req, res.StatusCode, res.Header.Get("Location"))
 			}
 		}
@@ -160,14 +160,13 @@ func TestLimiterMemory(t *testing.T) {
 	now := time.Now()
 	l := &limiter{tries: map[string][]time.Time{}, now: func() time.Time { return now }}
 	for i := range maxClients + 100 {
-		l.take(strconv.Itoa(i))
+		l.take(strconv.Itoa(i), maxFails)
 	}
 	if len(l.tries) > maxClients {
 		t.Fatalf("%d addresses remembered", len(l.tries))
 	}
-	now = now.Add(failWindow + time.Second)
-	if !l.take("fresh") {
-		t.Fatal("old addresses were not forgotten")
+	if !l.take("owner", maxFails) {
+		t.Fatal("a flood of addresses locks everyone else out")
 	}
 }
 
@@ -189,7 +188,7 @@ func TestClientKey(t *testing.T) {
 		if c.fwd != "" {
 			r.Header.Set("X-Forwarded-For", c.fwd)
 		}
-		if got := clientKey(r, c.trust); got != c.want {
+		if got, _ := clientKey(r, c.trust); got != c.want {
 			t.Errorf("%+v: got %q", c, got)
 		}
 	}
@@ -203,14 +202,14 @@ func TestStatusChange(t *testing.T) {
 	move := func(from, to, reason, page string) *http.Response {
 		return s.do("POST", path, url.Values{"from": {from}, "status": {to}, "reason": {reason}, "page": {page}}, c)
 	}
-	if res := move("new", "applying", "", "deadlines"); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/deadlines" {
+	if res := move("new", "applying", "", "deadlines"); res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(res.Header.Get("Location"), "/deadlines?moved=") {
 		t.Fatalf("move: %d %q", res.StatusCode, res.Header.Get("Location"))
 	}
-	if res := move("new", "applied", "", "https://evil.example"); res.StatusCode != http.StatusConflict {
-		t.Fatalf("old tab: %d, want 409", res.StatusCode)
+	if res := move("new", "applied", "", "https://evil.example"); res.Header.Get("Location") != "/?changed="+strconv.FormatInt(id, 10) {
+		t.Fatalf("old tab: %q", res.Header.Get("Location"))
 	}
-	if res := move("applying", "skipped", "", ""); res.StatusCode != http.StatusBadRequest {
-		t.Fatalf("skip without a reason: %d", res.StatusCode)
+	if res := move("applying", "skipped", "", ""); res.Header.Get("Location") != "/?error=reason" {
+		t.Fatalf("skip without a reason: %q", res.Header.Get("Location"))
 	}
 	if got := s.status(id); got != "applying" {
 		t.Fatalf("status %q, want applying", got)
@@ -219,8 +218,8 @@ func TestStatusChange(t *testing.T) {
 		t.Fatalf("skip: %d, status %q", res.StatusCode, s.status(id))
 	}
 	for _, p := range []string{"/cards/x/status", "/cards/999/status"} {
-		if res := s.do("POST", p, url.Values{"from": {"new"}, "status": {"applied"}}, c); res.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: %d", p, res.StatusCode)
+		if res := s.do("POST", p, url.Values{"from": {"new"}, "status": {"applied"}}, c); res.Header.Get("Location") != "/?error=bad" {
+			t.Errorf("%s: %q", p, res.Header.Get("Location"))
 		}
 	}
 }
@@ -270,5 +269,69 @@ func TestBadHashIsRefusedWithoutShowingIt(t *testing.T) {
 	}
 	if _, err := HashPassword("short"); err == nil {
 		t.Error("a short password was accepted")
+	}
+}
+
+func TestNotice(t *testing.T) {
+	s := newSite(t)
+	id := strconv.FormatInt(s.card("Moved card", ""), 10)
+	c := s.login()
+	get := func(path string) string { return body(s.do("GET", path, nil, c)) }
+	res := s.do("POST", "/cards/"+id+"/status", url.Values{"from": {"new"}, "status": {"skipped"}, "reason": {"інше"}}, c)
+	b := get(res.Header.Get("Location"))
+	if !strings.Contains(b, "«Moved card»: Не підходить.") || !strings.Contains(b, `value="new">Повернути`) {
+		t.Fatal("no notice with undo after a skip")
+	}
+	s.do("POST", "/cards/"+id+"/status", url.Values{"from": {"skipped"}, "status": {"new"}}, c)
+	if n, _ := strconv.ParseInt(id, 10, 64); s.status(n) != "new" {
+		t.Fatal("undo did not work")
+	}
+	if b := get("/deadlines?changed=" + id); !strings.Contains(b, "в іншому місці") {
+		t.Error("no notice about a changed card")
+	}
+	for _, q := range []string{"?moved=999", "?moved=x", "?moved=" + id + "&was=<b>", "?error=<b>", "?was=new"} {
+		if b := get("/" + q); strings.Contains(b, "Повернути") || strings.Contains(b, "<b>") {
+			t.Errorf("%s: unexpected notice", q)
+		}
+	}
+}
+
+func TestNetworkLimit(t *testing.T) {
+	now := time.Now()
+	l := &limiter{tries: map[string][]time.Time{}, now: func() time.Time { return now }}
+	r := httptest.NewRequest("POST", "/login", nil)
+	passed := 0
+	for i := range 100 {
+		r.RemoteAddr = "[2001:db8:1:" + strconv.FormatInt(int64(i), 16) + "::1]:5"
+		client, network := clientKey(r, false)
+		if l.take(client, maxFails) && l.take(network, maxNetwork) {
+			passed++
+		}
+	}
+	if passed != maxNetwork {
+		t.Fatalf("%d tries from one /48, want %d", passed, maxNetwork)
+	}
+}
+
+// When the server is busy checking passwords, a login gets an answer soon and loses no try.
+func TestBusyLoginDoesNotCount(t *testing.T) {
+	st := newSite(t)
+	s, err := newServer(Config{Service: st.svc, PasswordHash: testHash, Log: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.h, err = s.handler(); err != nil {
+		t.Fatal(err)
+	}
+	s.hashing <- struct{}{}
+	res := st.do("POST", "/login", url.Values{"password": {password}}, nil)
+	<-s.hashing
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("busy: %d", res.StatusCode)
+	}
+	for _, ts := range s.limiter.tries {
+		if len(ts) != 0 {
+			t.Fatal("the try was counted")
+		}
 	}
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -87,5 +88,46 @@ func TestStatusConstraints(t *testing.T) {
 	}
 	if _, err := s.DB().Exec(`INSERT INTO opportunities (title, type, created_at, updated_at) VALUES ('x','party',?,?)`, ts, ts); err == nil {
 		t.Fatal("unknown type must fail")
+	}
+}
+
+// The bot, the collector and the web board write to one file from different processes.
+func TestTwoProcessesWriteAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	errs := make(chan error, 2)
+	for i := range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		go func() {
+			for n := range 60 {
+				tx, err := s.db.Begin() // read first, then write: the pattern that failed with SQLITE_BUSY
+				if err != nil {
+					errs <- err
+					return
+				}
+				var c int
+				err = tx.QueryRow(`SELECT COUNT(*) FROM kv`).Scan(&c)
+				if err == nil {
+					_, err = tx.Exec(`INSERT INTO kv (key, value) VALUES (?, 'x')`, fmt.Sprintf("%d-%d", i, n))
+				}
+				if err == nil {
+					err = tx.Commit()
+				}
+				if err != nil {
+					tx.Rollback()
+					errs <- err
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
 	}
 }

@@ -16,9 +16,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ganfay/opportunity-radar/internal/opps"
@@ -48,12 +50,21 @@ type server struct {
 	sessions   *sessions
 	limiter    *limiter
 	trustProxy bool
+	warnProxy  sync.Once
 	tmpl       *template.Template
 	log        *log.Logger
 }
 
 // New returns the HTTP handler of the site.
 func New(c Config) (http.Handler, error) {
+	s, err := newServer(c)
+	if err != nil {
+		return nil, err
+	}
+	return s.handler()
+}
+
+func newServer(c Config) (*server, error) {
 	h, err := parseHash(c.PasswordHash)
 	if err != nil {
 		return nil, err
@@ -76,6 +87,10 @@ func New(c Config) (http.Handler, error) {
 		sessions: &sessions{exp: map[[32]byte]time.Time{}, now: c.Now},
 		limiter:  &limiter{tries: map[string][]time.Time{}, now: c.Now},
 	}
+	return s, nil
+}
+
+func (s *server) handler() (http.Handler, error) {
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err
@@ -141,7 +156,11 @@ func (s *server) loggedIn(r *http.Request) bool {
 func (s *server) private(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.loggedIn(r) {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			to := "/login"
+			if r.Method == http.MethodPost {
+				to = "/login?expired=1"
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 		h(w, r)
@@ -155,7 +174,11 @@ func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	s.render(w, http.StatusOK, "login", loginView{})
+	var v loginView
+	if r.URL.Query().Has("expired") {
+		v.Error = "Сесія закінчилась, зміну не збережено. Увійди ще раз."
+	}
+	s.render(w, http.StatusOK, "login", v)
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
@@ -163,16 +186,26 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.render(w, http.StatusBadRequest, "login", loginView{"Не вдалося прочитати форму."})
 		return
 	}
-	client := clientKey(r, s.trustProxy)
-	if !s.limiter.take(client) {
+	client, network := clientKey(r, s.trustProxy)
+	if !s.trustProxy && r.Header.Get("X-Forwarded-For") != "" {
+		s.warnProxy.Do(func() {
+			s.log.Print("web: requests come through a proxy, but -trust-proxy is off: all visitors share one login limit")
+		})
+	}
+	if !s.limiter.take(client, maxFails) || (network != "" && !s.limiter.take(network, maxNetwork)) {
 		s.log.Printf("web: login limit reached for %s", client)
 		w.Header().Set("Retry-After", strconv.Itoa(int(failWindow.Seconds())))
 		s.render(w, http.StatusTooManyRequests, "login", loginView{"Забагато спроб. Спробуй за 15 хвилин."})
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), hashWait)
+	defer cancel()
 	select {
 	case s.hashing <- struct{}{}:
-	case <-r.Context().Done():
+	case <-ctx.Done(): // many logins at once: do not queue without end
+		s.limiter.giveBack(client)
+		s.limiter.giveBack(network)
+		s.render(w, http.StatusServiceUnavailable, "login", loginView{"Сервер зайнятий. Спробуй ще раз за хвилину."})
 		return
 	}
 	ok := s.hash.matches(r.PostFormValue("password"))
@@ -183,6 +216,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.clear(client)
+	s.limiter.clear(network)
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.sessions.create(), Path: "/",
 		MaxAge: int(sessionLife.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -223,11 +257,14 @@ var allMoves = []move{
 }
 
 // movesFor lists where a card can go from its status ("skipped" has its own form).
-func movesFor(status string) []move {
-	if status == "seen" {
-		status = "new"
-	}
-	return slices.DeleteFunc(slices.Clone(allMoves), func(m move) bool { return m.Status == status })
+// An overdue card cannot go back to "new": the board hides new cards with a passed deadline.
+func movesFor(c opps.Card) []move {
+	return slices.DeleteFunc(slices.Clone(allMoves), func(m move) bool {
+		if m.Status == "new" {
+			return c.Status == "new" || c.Status == "seen" || (c.DaysLeft != nil && *c.DaysLeft < 0)
+		}
+		return m.Status == c.Status
+	})
 }
 
 // cardMenu is the "change status" menu of one card.
@@ -237,6 +274,9 @@ type cardMenu struct {
 }
 
 func statusLabel(status string) string {
+	if status == "skipped" {
+		return "Не підходить"
+	}
 	for _, m := range allMoves {
 		if m.Status == status || (status == "seen" && m.Status == "new") {
 			return m.Label
@@ -247,10 +287,17 @@ func statusLabel(status string) string {
 
 type pageView struct {
 	Page    string // "board" or "deadlines": the active tab, and where forms return to
-	Notice  string
+	Notice  *notice
 	Columns []column
 	Days    []deadlineDay
 	Period  int
+}
+
+// notice is the line about the last action. Undo is set when it can be taken back.
+type notice struct {
+	Text string
+	Card opps.Card
+	Undo string // status to return to
 }
 
 type deadlineDay struct {
@@ -259,9 +306,7 @@ type deadlineDay struct {
 	Cards []opps.Card
 }
 
-func (s *server) board(w http.ResponseWriter, r *http.Request) { s.boardPage(w, r, http.StatusOK, "") }
-
-func (s *server) boardPage(w http.ResponseWriter, r *http.Request, code int, notice string) {
+func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	cards, err := s.svc.Board(r.Context())
 	if err != nil {
 		s.fail(w, err)
@@ -275,14 +320,10 @@ func (s *server) boardPage(w http.ResponseWriter, r *http.Request, code int, not
 			}
 		}
 	}
-	s.render(w, code, "board", pageView{Page: "board", Notice: notice, Columns: cols})
+	s.render(w, http.StatusOK, "board", pageView{Page: "board", Notice: s.notice(r), Columns: cols})
 }
 
 func (s *server) deadlines(w http.ResponseWriter, r *http.Request) {
-	s.deadlinesPage(w, r, http.StatusOK, "")
-}
-
-func (s *server) deadlinesPage(w http.ResponseWriter, r *http.Request, code int, notice string) {
 	cards, err := s.svc.Deadlines(r.Context(), deadlineDays)
 	if err != nil {
 		s.fail(w, err)
@@ -296,35 +337,79 @@ func (s *server) deadlinesPage(w http.ResponseWriter, r *http.Request, code int,
 		d := &days[len(days)-1]
 		d.Cards = append(d.Cards, c)
 	}
-	s.render(w, code, "deadlines", pageView{Page: "deadlines", Notice: notice, Days: days, Period: deadlineDays})
+	s.render(w, http.StatusOK, "deadlines", pageView{Page: "deadlines", Notice: s.notice(r), Days: days, Period: deadlineDays})
 }
 
+// setStatus always answers with a redirect, so reloading the page never repeats the change.
+// The result travels in the query: ?moved=ID&was=STATUS, ?changed=ID or ?error=CODE.
 func (s *server) setStatus(w http.ResponseWriter, r *http.Request) {
-	page, path := s.boardPage, "/"
+	path := "/"
+	back := func(q url.Values) {
+		http.Redirect(w, r, path+"?"+q.Encode(), http.StatusSeeOther)
+	}
 	if err := r.ParseForm(); err != nil {
-		page(w, r, http.StatusBadRequest, "Не вдалося прочитати форму.")
+		back(url.Values{"error": {"bad"}})
 		return
 	}
 	if r.PostFormValue("page") == "deadlines" {
-		page, path = s.deadlinesPage, "/deadlines"
+		path = "/deadlines"
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		page(w, r, http.StatusBadRequest, "Неправильний номер картки.")
+		back(url.Values{"error": {"bad"}})
 		return
 	}
-	err = s.svc.MoveStatus(r.Context(), id, r.PostFormValue("from"), r.PostFormValue("status"), r.PostFormValue("reason"))
+	from, to, reason := r.PostFormValue("from"), r.PostFormValue("status"), r.PostFormValue("reason")
+	if to == "skipped" && strings.TrimSpace(reason) == "" {
+		back(url.Values{"error": {"reason"}})
+		return
+	}
+	card := strconv.FormatInt(id, 10)
+	err = s.svc.MoveStatus(r.Context(), id, from, to, reason)
 	var invalid *opps.ValidationError
 	switch {
 	case errors.Is(err, opps.ErrStatusChanged):
-		page(w, r, http.StatusConflict, fmt.Sprintf("Картку #%d уже змінено в іншому місці. Нижче її новий стан, повтори дію.", id))
+		back(url.Values{"changed": {card}})
 	case errors.As(err, &invalid):
-		page(w, r, http.StatusBadRequest, "Не збережено: "+strings.Join(invalid.Problems, "; "))
+		back(url.Values{"error": {"bad"}})
 	case err != nil:
 		s.fail(w, err)
 	default:
-		http.Redirect(w, r, path, http.StatusSeeOther)
+		back(url.Values{"moved": {card}, "was": {from}})
 	}
+}
+
+// notice builds the line from the query. The query only selects a text: the card and its
+// status come from the database.
+func (s *server) notice(r *http.Request) *notice {
+	q := r.URL.Query()
+	switch q.Get("error") {
+	case "reason":
+		return &notice{Text: "Не збережено: напиши причину, чому не підходить."}
+	case "bad":
+		return &notice{Text: "Не збережено: неправильний запит. Онови сторінку і спробуй ще раз."}
+	}
+	key := "moved"
+	if q.Has("changed") {
+		key = "changed"
+	}
+	id, err := strconv.ParseInt(q.Get(key), 10, 64)
+	if err != nil {
+		return nil
+	}
+	cards, err := s.svc.Cards(r.Context(), id)
+	if err != nil || len(cards) == 0 {
+		return nil
+	}
+	c := cards[0]
+	if key == "changed" {
+		return &notice{Text: fmt.Sprintf("Не збережено: статус картки «%s» уже змінили в іншому місці, тепер він «%s».", c.Title, statusLabel(c.Status))}
+	}
+	n := &notice{Text: fmt.Sprintf("«%s»: %s.", c.Title, statusLabel(c.Status)), Card: c}
+	if was := q.Get("was"); was != c.Status && was != "skipped" && slices.Contains(opps.Statuses, was) {
+		n.Undo = was
+	}
+	return n
 }
 
 // render writes the page only when the whole template worked.

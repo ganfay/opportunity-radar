@@ -2,6 +2,7 @@ package opps
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 )
@@ -30,7 +31,7 @@ var ErrStatusChanged = errors.New("the card status has changed")
 
 // MoveStatus is SetStatus for a page that may be stale: it changes the status only if it
 // is still `from`, so an old browser tab cannot undo an answer given in Telegram.
-// The check and the write are one statement (the bot is another process).
+// Repeating a move that is already done (double click) is fine and records nothing.
 func (s *Service) MoveStatus(ctx context.Context, id int64, from, to, reason string) error {
 	reason = strings.TrimSpace(reason)
 	if err := validateStatus(to, reason); err != nil {
@@ -39,25 +40,56 @@ func (s *Service) MoveStatus(ctx context.Context, id int64, from, to, reason str
 	if err := s.exists(ctx, id); err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, nil) // takes the write lock: the bot is another process
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	r, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at)
-		SELECT ?1, ?2, ?3, ?4
-		WHERE COALESCE((SELECT status FROM opportunity_status WHERE opportunity_id = ?1), 'new') = ?5`,
-		id, to, null(reason), s.stamp(), from)
+	var now string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT status FROM opportunity_status WHERE opportunity_id = ?), 'new')`, id).Scan(&now); err != nil {
+		return err
+	}
+	if now == to {
+		return nil
+	}
+	if now != from {
+		return ErrStatusChanged
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO status_events (opportunity_id, status, reason, created_at) VALUES (?, ?, ?, ?)`,
+		id, to, null(reason), s.stamp()); err != nil {
+		return err
+	}
+	if to == "new" || to == "seen" {
+		err = s.unlabelStatus(ctx, tx, id)
+	} else {
+		err = s.labelStatus(ctx, tx, id, to, reason)
+	}
 	if err != nil {
 		return err
 	}
-	if n, err := r.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrStatusChanged
-	}
-	if err := s.labelStatus(ctx, tx, id, to, reason); err != nil {
-		return err
-	}
 	return tx.Commit()
+}
+
+// unlabelStatus: the card is back to "not answered", so the label its old status implied
+// must not train the model. His last explicit answer (👍/👎, /label) counts again;
+// without one the label becomes empty ("не знаю").
+func (s *Service) unlabelStatus(ctx context.Context, tx *sql.Tx, id int64) error {
+	var origin string
+	err := tx.QueryRowContext(ctx, `SELECT origin FROM labels WHERE opportunity_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&origin)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && origin != "status") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r, err := tx.ExecContext(ctx, `INSERT INTO labels (opportunity_id, label, origin, note, created_at)
+		SELECT opportunity_id, label, origin, note, ? FROM labels
+		WHERE opportunity_id = ? AND origin <> 'status' ORDER BY id DESC LIMIT 1`, s.stamp(), id)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return s.addLabel(ctx, tx, id, 0, nil, "status", "undo")
 }

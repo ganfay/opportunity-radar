@@ -63,7 +63,8 @@ func webPasswd() error {
 			return fmt.Errorf("cannot hide the input: %w", err)
 		}
 		sig := make(chan os.Signal, 1) // Ctrl+C must not leave the terminal without echo
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP)
+		signal.Ignore(syscall.SIGTSTP) // Ctrl+Z would leave it so too
 		go func() {
 			<-sig
 			_ = stty("echo")

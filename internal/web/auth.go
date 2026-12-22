@@ -22,11 +22,13 @@ const (
 	minPassword = 12
 	maxPassword = 256
 
-	cookieName  = "radar_session"
+	cookieName  = "__Host-radar_session" // the prefix stops other subdomains from setting it
 	sessionLife = 30 * 24 * time.Hour
 	maxSessions = 50
 
 	maxFails   = 5
+	maxNetwork = 20 // per IPv6 /48: one customer can own thousands of /64s
+	hashWait   = 3 * time.Second
 	failWindow = 15 * time.Minute
 	maxClients = 10_000 // remembered addresses, so a flood cannot eat the memory
 )
@@ -119,7 +121,7 @@ func (s *sessions) drop(token string) {
 	delete(s.exp, sha256.Sum256([]byte(token)))
 }
 
-// limiter allows maxFails login attempts per address in failWindow.
+// limiter counts login attempts per address in failWindow.
 type limiter struct {
 	mu    sync.Mutex
 	tries map[string][]time.Time
@@ -128,7 +130,7 @@ type limiter struct {
 
 // take counts the attempt before the password is checked, so parallel requests cannot
 // slip through. A successful login clears the count.
-func (l *limiter) take(client string) bool {
+func (l *limiter) take(client string, limit int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	since := l.now().Add(-failWindow)
@@ -144,17 +146,29 @@ func (l *limiter) take(client string) bool {
 				delete(l.tries, k)
 			}
 		}
-		if len(l.tries) >= maxClients {
-			return false
+		for k := range l.tries { // still full: forget anyone, or a flood would lock the owner out
+			if len(l.tries) < maxClients {
+				break
+			}
+			delete(l.tries, k)
 		}
 	}
 	ts := recent(l.tries[client])
-	if len(ts) >= maxFails {
+	if len(ts) >= limit {
 		l.tries[client] = ts
 		return false
 	}
 	l.tries[client] = append(ts, l.now())
 	return true
+}
+
+// giveBack undoes the last take: the password was not checked after all.
+func (l *limiter) giveBack(client string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if ts := l.tries[client]; len(ts) > 0 {
+		l.tries[client] = ts[:len(ts)-1]
+	}
 }
 
 func (l *limiter) clear(client string) {
@@ -166,8 +180,8 @@ func (l *limiter) clear(client string) {
 // clientKey is the address the login limit counts by. Behind our own proxy every request
 // comes from the proxy, so the address it added (the last X-Forwarded-For entry) is used;
 // earlier entries are written by the client and must not be trusted.
-// One IPv6 user owns a whole /64, so it counts as one client.
-func clientKey(r *http.Request, trustProxy bool) string {
+// One IPv6 user owns at least a /64, so it counts as one client; network is its /48 ("" for IPv4).
+func clientKey(r *http.Request, trustProxy bool) (client, network string) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
@@ -182,12 +196,13 @@ func clientKey(r *http.Request, trustProxy bool) string {
 	}
 	a, err := netip.ParseAddr(host)
 	if err != nil {
-		return "unknown"
+		return "unknown", ""
 	}
 	a = a.Unmap().WithZone("")
 	if a.Is6() {
 		p, _ := a.Prefix(64)
-		return p.String()
+		n, _ := a.Prefix(48)
+		return p.String(), n.String()
 	}
-	return a.String()
+	return a.String(), ""
 }

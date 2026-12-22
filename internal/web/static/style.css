@@ -21,11 +21,14 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; pad
 nav { display: flex; gap: 16px; flex: 1; }
 nav a { padding: 6px 0; text-decoration: none; color: var(--muted); }
 nav a[aria-current] { color: var(--text); box-shadow: 0 2px var(--accent); }
-footer { margin-top: auto; padding: 12px 20px; color: var(--muted); font-size: 13px; }
+footer { margin-top: auto; padding: 12px 20px 80px; color: var(--muted); font-size: 13px; }
 .notice { margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); }
 
 .jump { display: none; }
-.board { display: grid; grid-template-columns: repeat(5, minmax(230px, 1fr)); gap: 12px; padding: 16px 20px; overflow-x: auto; align-items: start; }
+.toast { position: fixed; z-index: 1; left: 50%; bottom: 16px; translate: -50%; margin: 0; width: max-content; max-width: min(640px, calc(100vw - 24px)); display: flex; align-items: center; gap: 12px; background: var(--card); color: var(--text); border-color: var(--accent); box-shadow: 0 4px 16px rgb(0 0 0 / .2); overflow-wrap: anywhere; }
+.toast p { margin: 0; }
+::placeholder { color: var(--muted); opacity: 1; }
+.board { display: grid; grid-template-columns: repeat(5, minmax(230px, 1fr)); gap: 12px; padding: 16px 20px; overflow-x: auto; }
 .board section { background: var(--column); border-radius: 10px; padding: 10px; min-height: 160px; }
 .board section.over { outline: 2px dashed var(--accent); }
 h2 { margin: 2px 4px 10px; font-size: 15px; }

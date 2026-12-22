@@ -1,6 +1,7 @@
 package opps
 
 import (
+	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -88,5 +89,59 @@ func TestMoveStatus(t *testing.T) {
 	s.Now = func() time.Time { return time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC) }
 	if err := s.MoveStatus(ctx, id, "interested", "skipped", "нема часу"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func lastLabel(t *testing.T, s *Service, id int64) (label sql.NullInt64, origin string) {
+	t.Helper()
+	if err := s.DB.QueryRow(`SELECT label, origin FROM labels WHERE opportunity_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&label, &origin); err != nil {
+		t.Fatal(err)
+	}
+	return label, origin
+}
+
+// A slip of the mouse must not teach the model that the card was interesting.
+func TestUndoneMoveLeavesNoLabel(t *testing.T) {
+	s, _ := setup(t)
+	move := func(id int64, from, to, reason string) {
+		t.Helper()
+		if err := s.MoveStatus(ctx, id, from, to, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := addCard(t, s, "slip", "", "", 50)
+	move(id, "new", "interested", "")
+	move(id, "interested", "new", "")
+	if l, _ := lastLabel(t, s, id); l.Valid {
+		t.Fatalf("label after undo: %d, want empty", l.Int64)
+	}
+	move(id, "new", "skipped", "не мій профіль")
+	if l, _ := lastLabel(t, s, id); !l.Valid || l.Int64 != 0 {
+		t.Fatalf("label after a real skip: %+v, want 0", l)
+	}
+
+	liked := addCard(t, s, "liked", "", "", 50) // an explicit 👍 survives the undo
+	one := 1
+	if err := s.SetLabel(ctx, liked, 0, &one); err != nil {
+		t.Fatal(err)
+	}
+	move(liked, "new", "skipped", "не мій профіль")
+	move(liked, "skipped", "new", "")
+	if l, origin := lastLabel(t, s, liked); l.Int64 != 1 || !l.Valid || origin != "label" {
+		t.Fatalf("explicit answer lost: %+v %s", l, origin)
+	}
+}
+
+func TestRepeatedMoveRecordsNothing(t *testing.T) {
+	s, _ := setup(t)
+	id := addCard(t, s, "double click", "", "", 50)
+	for range 2 {
+		if err := s.MoveStatus(ctx, id, "new", "applying", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM status_events WHERE opportunity_id = ?`, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("%d events (%v), want 1", n, err)
 	}
 }

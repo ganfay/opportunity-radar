@@ -28,9 +28,12 @@
 </nav>
 <form method="post" action="/logout"><button>Вийти</button></form>
 </header>
-{{with .Notice}}<p class="notice" role="alert">{{.}}</p>{{end}}{{end}}
+{{$page := .Page}}{{with .Notice}}<div class="notice toast" role="status" tabindex="-1"><p>{{.Text}}</p>
+{{if .Undo}}<form method="post" action="/cards/{{.Card.ID}}/status">
+<input type="hidden" name="from" value="{{.Card.Status}}"><input type="hidden" name="page" value="{{$page}}">
+<button name="status" value="{{.Undo}}">Повернути</button></form>{{end}}</div>{{end}}{{end}}
 
-{{define "foot"}}<footer>Сайт змінює лише статус картки. Календар і нагадування веде Telegram-бот.</footer>{{end}}
+{{define "foot"}}<footer>Сайт змінює лише статус картки. Події в календарі й нагадування він не чіпає: для них є Telegram-бот.</footer>{{end}}
 
 {{define "title"}}{{if .Link}}<a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a>{{else}}{{.Title}}{{end}}{{end}}
 
@@ -38,12 +41,12 @@
 <summary aria-label="Змінити статус: {{$c.Title}}">Змінити</summary>
 <form method="post" action="/cards/{{$c.ID}}/status" class="moves">
 <input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
-{{range moves $c.Status}}<button name="status" value="{{.Status}}">{{.Label}}</button>
+{{range moves $c}}<button name="status" value="{{.Status}}">{{.Label}}</button>
 {{end}}</form>
 <form method="post" action="/cards/{{$c.ID}}/status" class="skip">
 <input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
 <input type="hidden" name="status" value="skipped">
-<input name="reason" list="reasons" maxlength="250" required placeholder="Чому ні?" aria-label="Причина відмови">
+<input name="reason" list="reasons" maxlength="250" required pattern=".*\S.*" title="Напиши причину" placeholder="Чому ні?" aria-label="Причина відмови">
 <button>Не підходить</button>
 </form>
 </details>{{end}}
@@ -79,7 +82,7 @@
 <h1>Дедлайни на {{.Period}} днів</h1>
 {{$page := .Page}}{{range .Days}}<section>
 <h2{{if urgent .Left}} class="urgent"{{end}}>{{day .Date}} <span>{{left .Left}}</span></h2>
-{{range .Cards}}<article>
+{{range .Cards}}<article data-id="{{.ID}}">
 <h3>{{template "title" .}}</h3>
 <p class="meta">{{with .Org}}<span>{{.}}</span>{{end}}<span>{{status .Status}}</span><span title="Оцінка ШІ, наскільки підходить">fit {{.FitScore}}</span></p>
 {{template "menu" (card . $page)}}
