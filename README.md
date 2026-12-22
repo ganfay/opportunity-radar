@@ -152,6 +152,8 @@ one private file. See [`.env.example`](.env.example). A real environment variabl
 ./radar stats -days 30                    # funnel: found → cards → shown → interested → applied
 ./radar mcp                               # MCP server on stdio (for the LLM normalizer)
 ./radar tg serve                          # Telegram bot, always on (systemd)
+./radar web passwd                        # make the password hash for the board (goes to secrets.env)
+./radar web -addr 127.0.0.1:8090          # the board in a browser: cards by status, deadlines (HTTPS in front if public)
 ./radar digest send -note-file F          # score new cards, build and send the digest if the slot is due
 ./radar digest show                       # print the digest that would go out now (sends nothing)
 ./radar labels [backfill]                 # label counts / turn old statuses into labels
@@ -169,6 +171,7 @@ cmd/radar/            CLI, Telegram bot, digest, MCP wiring
 internal/collector/   notion, slack, gmail (no AI)
 internal/opps/        cards, validation, statuses, reminders, labels, model-based selection
 internal/store/       SQLite + migrations
+internal/web/         the board: server-side HTML, one password, no JS framework
 internal/mcp/         small dependency-free MCP server (stdio JSON-RPC)
 internal/google/      OAuth (PKCE), Calendar
 ml/                   Python model: dataset, evaluate, train, score

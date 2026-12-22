@@ -1,0 +1,92 @@
+{{define "head"}}<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.}} · Opportunity Radar</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>{{end}}
+
+{{define "login"}}{{template "head" "Вхід"}}
+<body class="login">
+<form method="post" action="/login">
+<h1>Opportunity Radar</h1>
+{{with .Error}}<p class="notice" role="alert">{{.}}</p>{{end}}
+<label for="password">Пароль</label>
+<input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required autofocus>
+<button class="primary">Увійти</button>
+</form>
+</body></html>{{end}}
+
+{{define "top"}}<header>
+<strong>Opportunity Radar</strong>
+<nav>
+<a href="/"{{if eq .Page "board"}} aria-current="page"{{end}}>Дошка</a>
+<a href="/deadlines"{{if eq .Page "deadlines"}} aria-current="page"{{end}}>Дедлайни</a>
+</nav>
+<form method="post" action="/logout"><button>Вийти</button></form>
+</header>
+{{with .Notice}}<p class="notice" role="alert">{{.}}</p>{{end}}{{end}}
+
+{{define "foot"}}<footer>Сайт змінює лише статус картки. Календар і нагадування веде Telegram-бот.</footer>{{end}}
+
+{{define "title"}}{{if .Link}}<a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a>{{else}}{{.Title}}{{end}}{{end}}
+
+{{define "menu"}}{{$c := .Card}}<details>
+<summary aria-label="Змінити статус: {{$c.Title}}">Змінити</summary>
+<form method="post" action="/cards/{{$c.ID}}/status" class="moves">
+<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
+{{range moves $c.Status}}<button name="status" value="{{.Status}}">{{.Label}}</button>
+{{end}}</form>
+<form method="post" action="/cards/{{$c.ID}}/status" class="skip">
+<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
+<input type="hidden" name="status" value="skipped">
+<input name="reason" list="reasons" maxlength="250" required placeholder="Чому ні?" aria-label="Причина відмови">
+<button>Не підходить</button>
+</form>
+</details>{{end}}
+
+{{define "reasons"}}<datalist id="reasons"><option value="не мій профіль"><option value="нема часу"><option value="вік / умови"></datalist>{{end}}
+
+{{define "board"}}{{template "head" "Дошка"}}
+<body>
+{{template "top" .}}
+<nav class="jump" aria-label="Колонки">{{range $i, $c := .Columns}}<a href="#col{{$i}}">{{$c.Title}} {{len $c.Cards}}</a>{{end}}</nav>
+<main class="board">
+{{$page := .Page}}{{range $i, $c := .Columns}}<section id="col{{$i}}"{{with .Drop}} data-drop="{{.}}"{{end}}>
+<h2>{{.Title}} <span>{{len .Cards}}</span></h2>
+{{range .Cards}}<article data-id="{{.ID}}" data-status="{{.Status}}">
+<h3>{{template "title" .}}</h3>
+{{with .Org}}<p class="org">{{.}}</p>{{end}}
+<p class="meta">{{if .Deadline}}<span{{if and (open .Status) (urgent .DaysLeft)}} class="urgent"{{end}}>до {{day .Deadline}}{{if open .Status}} · {{left .DaysLeft}}{{end}}</span>{{else}}<span>без дедлайну</span>{{end}}
+<span title="Оцінка ШІ, наскільки підходить">fit {{.FitScore}}</span>
+{{if eq .Status "accepted"}}<span class="ok">прийняли</span>{{else if eq .Status "rejected"}}<span class="no">відмовили</span>{{end}}</p>
+{{template "menu" (card . $page)}}
+</article>
+{{else}}<p class="empty">Порожньо</p>
+{{end}}</section>
+{{end}}</main>
+{{template "reasons"}}{{template "foot"}}
+<script src="/static/board.js" defer></script>
+</body></html>{{end}}
+
+{{define "deadlines"}}{{template "head" "Дедлайни"}}
+<body>
+{{template "top" .}}
+<main class="deadlines">
+<h1>Дедлайни на {{.Period}} днів</h1>
+{{$page := .Page}}{{range .Days}}<section>
+<h2{{if urgent .Left}} class="urgent"{{end}}>{{day .Date}} <span>{{left .Left}}</span></h2>
+{{range .Cards}}<article>
+<h3>{{template "title" .}}</h3>
+<p class="meta">{{with .Org}}<span>{{.}}</span>{{end}}<span>{{status .Status}}</span><span title="Оцінка ШІ, наскільки підходить">fit {{.FitScore}}</span></p>
+{{template "menu" (card . $page)}}
+</article>
+{{end}}</section>
+{{else}}<p class="empty">Найближчим часом дедлайнів нема.</p>
+{{end}}</main>
+{{template "reasons"}}{{template "foot"}}
+<script src="/static/board.js" defer></script>
+</body></html>{{end}}

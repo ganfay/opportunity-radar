@@ -8,6 +8,8 @@
 //	radar stats [-days 30] metrics: source health, funnel, AI quality
 //	radar tg sync          read replies in the Telegram bot once: statuses, feedback, /top, /stats, reminders
 //	radar tg serve         the same, always on (long polling): answers in seconds
+//	radar web              the board in a browser: cards by status, deadlines
+//	radar web passwd       make the password hash for it
 //
 // Exit code 2 means "alert": a source returned 0 items or failed.
 package main
@@ -60,7 +62,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID|mlchart | digest send [-note-file F] | labels [backfill] | ml train|score|eval | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID|mlchart | digest send [-note-file F] | labels [backfill] | ml train|score|eval | web [-addr A] [-trust-proxy] | web passwd | mcp")
 }
 
 // newNotion: the public Notion site from RADAR_NOTION_SITE / RADAR_NOTION_PAGES.
@@ -240,6 +242,9 @@ func run(args []string) error {
 	if fs.NArg() == 0 {
 		return usage()
 	}
+	if fs.Arg(0) == "web" && fs.Arg(1) == "passwd" { // needs no database
+		return webPasswd()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -339,6 +344,8 @@ func run(args []string) error {
 		return printRuns(ctx, st)
 	case "mcp":
 		return mcpCmd(ctx, st)
+	case "web": // radar web: the board in a browser
+		return webCmd(ctx, st, fs.Args()[1:])
 	case "ml": // radar ml train|score|eval: the Python model in ml/
 		return mlCmd(ctx, st.Path(), fs.Arg(1))
 	case "labels": // radar labels [backfill]: ML training labels

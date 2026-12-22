@@ -924,9 +924,8 @@ func (s *Service) MarkReminded(ctx context.Context, id int64, kind string) error
 	return err
 }
 
-// SetStatus appends a status event. "skipped" needs a reason: it is training data.
-func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string) error {
-	reason = strings.TrimSpace(reason)
+// validateStatus checks a status change. "skipped" needs a reason: it is training data.
+func validateStatus(status, reason string) error {
 	var p []string
 	if !slices.Contains(Statuses, status) {
 		p = append(p, "status: one of "+strings.Join(Statuses, ", "))
@@ -937,6 +936,15 @@ func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string
 	checkLen(&p, "reason", reason, 0, 500)
 	if len(p) > 0 {
 		return &ValidationError{p}
+	}
+	return nil
+}
+
+// SetStatus appends a status event.
+func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if err := validateStatus(status, reason); err != nil {
+		return err
 	}
 	if err := s.exists(ctx, id); err != nil {
 		return err
