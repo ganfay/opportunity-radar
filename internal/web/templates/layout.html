@@ -26,7 +26,7 @@
 <form method="post" action="/logout"><button class="quiet">Вийти</button></form></footer>
 <script src="/static/app.js" defer></script>{{end}}
 
-{{define "cover"}}{{if .ImageID}}<div class="cover"><img class="back" src="/images/{{.ImageID}}" alt="" loading="lazy" draggable="false"><img src="/images/{{.ImageID}}" alt="" loading="lazy" draggable="false"></div>
+{{define "cover"}}{{if .ImageID}}<div class="cover{{if .ImageOdd}} odd{{end}}">{{if .ImageOdd}}<img class="back" src="/images/{{.ImageID}}" alt="" loading="lazy" draggable="false">{{end}}<img src="/images/{{.ImageID}}" alt="" loading="lazy" draggable="false"></div>
 {{else}}<div class="cover drawn {{.Type}}"><svg aria-hidden="true"><use href="/static/icons.svg#{{.Type}}"/></svg><span>{{or .Org (typeName .Type)}}</span></div>{{end}}{{end}}
 
 {{define "due"}}{{if .Deadline}}<span class="due{{if and (open .Status) (urgent .DaysLeft)}} urgent{{end}}">{{due .}}</span>{{end}}{{end}}

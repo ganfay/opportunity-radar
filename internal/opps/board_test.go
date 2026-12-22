@@ -187,22 +187,36 @@ func TestSkipOverAnotherSkip(t *testing.T) {
 	}
 }
 
-// A card can be linked to several posts; the picture is from the post that created it.
-func TestCardPictureIsFromItsFirstPost(t *testing.T) {
+// A card can be linked to several posts, also to a wrong one: the picture must fit the title.
+func TestCardPictureIsFromTheRightPost(t *testing.T) {
 	s, _ := setup(t)
-	id := addCard(t, s, "card", "", "", 50)
-	for i, raw := range []int{3, 5, 4} { // 3 has no picture
+	id := addCard(t, s, "Hackathon by SDO", "", "", 50) // raw item 4 is about it, 5 is about lunch
+	link := func(raw, w, h int) {
+		t.Helper()
 		if _, err := s.DB.Exec(`INSERT INTO opportunity_sources (opportunity_id, raw_item_id) VALUES (?, ?)`, id, raw); err != nil {
 			t.Fatal(err)
 		}
-		if i > 0 {
-			if _, err := s.DB.Exec(`INSERT INTO raw_images (raw_item_id, key, data, updated_at) VALUES (?, 'k', 'x', '')`, raw); err != nil {
-				t.Fatal(err)
-			}
+		if _, err := s.DB.Exec(`INSERT INTO raw_images (raw_item_id, key, data, width, height, updated_at) VALUES (?, 'k', 'x', ?, ?, '')`, raw, w, h); err != nil {
+			t.Fatal(err)
 		}
 	}
-	c, err := s.Cards(ctx, id)
-	if err != nil || c[0].ImageID != 5 {
-		t.Fatalf("picture of post %d (%v), want 5", c[0].ImageID, err)
+	card := func() Card {
+		t.Helper()
+		c, err := s.Cards(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c[0]
+	}
+	if c := card(); c.ImageID != 0 {
+		t.Fatalf("no posts, but picture %d", c.ImageID)
+	}
+	link(5, 960, 200)
+	if c := card(); c.ImageID != 5 || !c.ImageOdd {
+		t.Fatalf("the only picture: %d odd=%v", c.ImageID, c.ImageOdd)
+	}
+	link(4, 960, 540)
+	if c := card(); c.ImageID != 4 || c.ImageOdd {
+		t.Fatalf("picture of post %d odd=%v, want 4", c.ImageID, c.ImageOdd)
 	}
 }

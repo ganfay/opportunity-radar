@@ -724,7 +724,8 @@ type Card struct {
 	SourceURLs   []string `json:"source_urls,omitempty"`
 	ReminderDue  string   `json:"reminder_due,omitempty"`
 	StatusAt     string   `json:"-"`    // when the status last changed (RFC3339, "" = never)
-	ImageID      int64    `json:"-"`    // post whose picture illustrates the card: the first one linked to it (0 = none)
+	ImageID      int64    `json:"-"`    // post whose picture illustrates the card (0 = none); set by withPictures
+	ImageOdd     bool     `json:"-"`    // that picture is a long strip or tall: do not crop it
 	P            float64  `json:"ml_p"` // model: P(the owner wants to see it); -1 = not scored yet
 }
 
@@ -735,8 +736,6 @@ const cardSelect = `SELECT o.id, o.title, COALESCE(o.org, ''), o.type, COALESCE(
 	COALESCE(st.created_at, ''),
 	(SELECT json_group_array(r.url) FROM opportunity_sources s JOIN raw_items r ON r.id = s.raw_item_id
 	 WHERE s.opportunity_id = o.id AND r.url <> ''),
-	COALESCE((SELECT i.raw_item_id FROM opportunity_sources s JOIN raw_images i ON i.raw_item_id = s.raw_item_id
-	 WHERE s.opportunity_id = o.id AND i.data IS NOT NULL ORDER BY s.rowid LIMIT 1), 0),
 	COALESCE(ms.p, -1)
 	FROM opportunities o LEFT JOIN opportunity_status st ON st.opportunity_id = o.id
 	LEFT JOIN ml_scores ms ON ms.opportunity_id = o.id `
@@ -753,7 +752,7 @@ func (s *Service) cards(ctx context.Context, tail string, args ...any) ([]Card, 
 		var c Card
 		var reasons, missing, urls string
 		if err := rows.Scan(&c.ID, &c.Title, &c.Org, &c.Type, &c.Deadline, &c.Link, &c.Summary, &c.Requirements,
-			&c.Format, &c.MinAge, &c.EventStart, &c.EventEnd, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls, &c.ImageID, &c.P); err != nil {
+			&c.Format, &c.MinAge, &c.EventStart, &c.EventEnd, &c.FitScore, &reasons, &missing, &c.Status, &c.StatusAt, &urls, &c.P); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(reasons), &c.FitReasons)
@@ -995,7 +994,7 @@ func (s *Service) AddFeedback(ctx context.Context, id int64, kind, text string) 
 
 // Cards returns one card by id (any status), for the bot's card view.
 func (s *Service) Cards(ctx context.Context, id int64) ([]Card, error) {
-	return s.cards(ctx, `WHERE o.id = ?`, id)
+	return s.withPictures(ctx)(s.cards(ctx, `WHERE o.id = ?`, id))
 }
 
 // CalendarEvent returns the card's calendar event id ("" = none).

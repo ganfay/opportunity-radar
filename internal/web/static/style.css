@@ -35,9 +35,10 @@ footer { display: flex; justify-content: space-between; align-items: center; gap
 
 /* cover: the picture of the post, or a drawn one */
 .cover { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: var(--soft); }
-/* the whole picture, over a blurred copy of itself: banners and posters are never cut */
-.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.cover .back { object-fit: cover; filter: blur(18px); transform: scale(1.2); }
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* long banners and tall posters: the whole picture over a blurred copy of itself */
+.odd img { object-fit: contain; }
+.odd .back { object-fit: cover; filter: blur(18px); transform: scale(1.2); }
 .drawn { container-type: inline-size; display: flex; align-items: flex-end; padding: 16px; }
 .drawn span { font-size: clamp(13px, 8cqi, 24px); font-weight: 700; line-height: 1.15; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
 .drawn svg { position: absolute; top: 12px; right: 12px; width: clamp(20px, 16cqi, 44px); height: clamp(20px, 16cqi, 44px); }

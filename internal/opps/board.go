@@ -12,18 +12,18 @@ import (
 // A passed deadline does not hide an "interested"/"applying" card: he must see he missed it.
 // Best new cards first, the rest by the nearest deadline.
 func (s *Service) Board(ctx context.Context) ([]Card, error) {
-	return s.cards(ctx, `WHERE COALESCE(st.status, 'new') <> 'skipped'
+	return s.withPictures(ctx)(s.cards(ctx, `WHERE COALESCE(st.status, 'new') <> 'skipped'
 		AND (COALESCE(st.status, 'new') NOT IN ('new', 'seen') OR o.deadline IS NULL OR o.deadline >= ?)
 		ORDER BY CASE WHEN COALESCE(st.status, 'new') IN ('new', 'seen') THEN COALESCE(ms.p, o.fit_score / 100.0) END DESC,
-			o.deadline IS NULL, o.deadline, o.id DESC`, s.today())
+			o.deadline IS NULL, o.deadline, o.id DESC`, s.today()))
 }
 
 // Deadlines returns undecided and in-progress cards with a deadline in the next `days`
 // days (today included). Unlike Upcoming, it does not drop low-fit cards.
 func (s *Service) Deadlines(ctx context.Context, days int) ([]Card, error) {
-	return s.cards(ctx, `WHERE o.deadline BETWEEN ? AND ?
+	return s.withPictures(ctx)(s.cards(ctx, `WHERE o.deadline BETWEEN ? AND ?
 		AND COALESCE(st.status, 'new') IN ('new', 'seen', 'interested', 'applying')
-		ORDER BY o.deadline, o.fit_score DESC, o.id`, s.today(), s.now().AddDate(0, 0, days).Format(dateLayout))
+		ORDER BY o.deadline, o.fit_score DESC, o.id`, s.today(), s.now().AddDate(0, 0, days).Format(dateLayout)))
 }
 
 // ErrStatusChanged: the card is no longer in the status the caller saw.
@@ -109,4 +109,52 @@ func (s *Service) Image(ctx context.Context, rawItemID int64) (jpeg []byte, key 
 		return nil, "", nil
 	}
 	return jpeg, key, err
+}
+
+// withPictures wraps a card query and gives every card the picture of one of its posts.
+// A card can be linked to several posts, also to a wrong one (the AI merges duplicates),
+// so the post that shares most words with the card title wins; on a tie, the first linked.
+func (s *Service) withPictures(ctx context.Context) func([]Card, error) ([]Card, error) {
+	return func(cards []Card, err error) ([]Card, error) {
+		if err != nil || len(cards) == 0 {
+			return cards, err
+		}
+		at := make(map[int64]*Card, len(cards))
+		words := make(map[int64]map[string]bool, len(cards))
+		best := map[int64]int{}
+		for i := range cards {
+			at[cards[i].ID] = &cards[i]
+			words[cards[i].ID] = titleTokens(cards[i].Title)
+		}
+		rows, err := s.DB.QueryContext(ctx, `SELECT s.opportunity_id, i.raw_item_id, i.width, i.height, r.title || ' ' || r.body
+			FROM raw_images i JOIN opportunity_sources s ON s.raw_item_id = i.raw_item_id JOIN raw_items r ON r.id = i.raw_item_id
+			WHERE i.data IS NOT NULL ORDER BY s.rowid`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, raw int64
+			var w, h int
+			var text string
+			if err := rows.Scan(&id, &raw, &w, &h, &text); err != nil {
+				return nil, err
+			}
+			c := at[id]
+			if c == nil {
+				continue
+			}
+			common := 0
+			for t := range titleTokens(text) {
+				if words[id][t] {
+					common++
+				}
+			}
+			if c.ImageID == 0 || common > best[id] {
+				c.ImageID, best[id] = raw, common
+				c.ImageOdd = 10*w > 27*h || 10*w < 12*h
+			}
+		}
+		return cards, rows.Err()
+	}
 }
