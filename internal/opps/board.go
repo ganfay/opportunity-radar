@@ -100,3 +100,13 @@ func (s *Service) unlabelStatus(ctx context.Context, tx *sql.Tx, id int64) error
 	}
 	return s.addLabel(ctx, tx, id, 0, nil, "status", "undo")
 }
+
+// Image returns the picture of a post, only if a card uses that post (nil = none).
+func (s *Service) Image(ctx context.Context, rawItemID int64) (jpeg []byte, key string, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT data, key FROM raw_images WHERE raw_item_id = ?1 AND data IS NOT NULL
+		AND EXISTS (SELECT 1 FROM opportunity_sources WHERE raw_item_id = ?1)`, rawItemID).Scan(&jpeg, &key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", nil
+	}
+	return jpeg, key, err
+}

@@ -148,6 +148,7 @@ one private file. See [`.env.example`](.env.example). A real environment variabl
 
 ```bash
 ./radar collect all|notion|slack|gmail   # fetch, diff by hash, store
+./radar images -days 60                   # once: pictures for Slack posts collected before (collect does it for new ones)
 ./radar runs | items -n 20 | top -n 10    # source health, newest posts, best open cards
 ./radar stats -days 30                    # funnel: found → cards → shown → interested → applied
 ./radar mcp                               # MCP server on stdio (for the LLM normalizer)
@@ -172,6 +173,7 @@ cmd/radar/            CLI, Telegram bot, digest, MCP wiring
 internal/collector/   notion, slack, gmail (no AI)
 internal/opps/        cards, validation, statuses, reminders, labels, model-based selection
 internal/store/       SQLite + migrations
+internal/picture/     downloaded picture -> small clean JPEG
 internal/web/         the board: server-side HTML, one password, no JS framework
 internal/mcp/         small dependency-free MCP server (stdio JSON-RPC)
 internal/google/      OAuth (PKCE), Calendar

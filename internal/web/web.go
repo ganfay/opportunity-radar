@@ -1,6 +1,6 @@
 // Package web is the browser board of the radar: cards by status and a deadline list.
 //
-// One user, one password. The page works without JavaScript (forms); board.js only adds
+// One user, one password. The page works without JavaScript (forms); app.js only adds
 // drag and drop. It changes card statuses and nothing else: calendar events and
 // reminders stay with the Telegram bot.
 package web
@@ -76,7 +76,10 @@ func newServer(c Config) (*server, error) {
 		c.Log = log.Default()
 	}
 	tmpl, err := template.New("").Funcs(template.FuncMap{
-		"day": day, "left": left, "urgent": urgent, "open": isOpen, "moves": movesFor, "status": statusLabel,
+		"urgent": urgent, "open": isOpen, "due": due, "longDay": longDay, "when": when,
+		"dayNumber": dayNumber, "monthName": monthName, "weekday": weekday,
+		"typeName": func(t string) string { return typeNames[t] }, "formatName": func(f string) string { return formatNames[f] },
+		"moves": movesFor, "status": statusLabel,
 		"card": func(c opps.Card, page string) cardMenu { return cardMenu{c, page} },
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
@@ -100,7 +103,10 @@ func (s *server) handler() (http.Handler, error) {
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /logout", s.logout)
-	mux.Handle("GET /{$}", s.private(s.board))
+	mux.Handle("GET /{$}", s.private(s.newCards))
+	mux.Handle("GET /mine", s.private(s.mine))
+	mux.Handle("GET /cards/{id}", s.private(s.card))
+	mux.Handle("GET /images/{id}", s.private(s.image))
 	mux.Handle("GET /deadlines", s.private(s.deadlines))
 	mux.Handle("POST /cards/{id}/status", s.private(s.setStatus))
 	// Refuses state-changing requests that a browser sends from another site.
@@ -232,20 +238,23 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 
 // ---------- pages ----------
 
+// zone is a place on the board where a card can be dropped: it sets one status.
+type zone struct {
+	Status, Label string
+	Cards         []opps.Card
+}
+
 type column struct {
-	Title    string
-	Statuses []string // card statuses shown here
-	Drop     string   // status set by dropping a card here ("" = no drop: the result needs a choice)
-	Cards    []opps.Card
+	Title string
+	Zones []zone
 }
 
 func columns() []column {
 	return []column{
-		{Title: "Нове", Statuses: []string{"new", "seen"}, Drop: "new"},
-		{Title: "Цікаво", Statuses: []string{"interested"}, Drop: "interested"},
-		{Title: "Подаюсь", Statuses: []string{"applying"}, Drop: "applying"},
-		{Title: "Подав", Statuses: []string{"applied"}, Drop: "applied"},
-		{Title: "Результат", Statuses: []string{"accepted", "rejected"}},
+		{"Цікаво", []zone{{Status: "interested"}}},
+		{"Подаюсь", []zone{{Status: "applying"}}},
+		{"Подав", []zone{{Status: "applied"}}},
+		{"Результат", []zone{{Status: "accepted", Label: "Прийняли"}, {Status: "rejected", Label: "Відмовили"}}},
 	}
 }
 
@@ -286,12 +295,19 @@ func statusLabel(status string) string {
 }
 
 type pageView struct {
-	Page    string // "board" or "deadlines": the active tab, and where forms return to
-	Notice  *notice
-	Columns []column
-	Days    []deadlineDay
-	Period  int
+	Page       string // the active tab, and where forms return to
+	Notice     *notice
+	Best, Rest []opps.Card // new
+	Columns    []column    // mine
+	Days       []deadlineDay
+	Period     int
+	Card       opps.Card // card
+	Step       string
+	Steps      []move
 }
+
+// paths of the pages by the name forms send; {id} pages are built in setStatus.
+var paths = map[string]string{"new": "/", "mine": "/mine", "deadlines": "/deadlines"}
 
 // notice is the line about the last action. Undo is set when it can be taken back.
 type notice struct {
@@ -306,7 +322,27 @@ type deadlineDay struct {
 	Cards []opps.Card
 }
 
-func (s *server) board(w http.ResponseWriter, r *http.Request) {
+// newCards: strong cards at once, the weak ones folded (the same rule as in the digest).
+func (s *server) newCards(w http.ResponseWriter, r *http.Request) {
+	cards, err := s.svc.Board(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	v := pageView{Page: "new", Notice: s.notice(r)}
+	for _, c := range cards {
+		switch {
+		case c.Status != "new" && c.Status != "seen":
+		case c.Strong():
+			v.Best = append(v.Best, c)
+		default:
+			v.Rest = append(v.Rest, c)
+		}
+	}
+	s.render(w, http.StatusOK, "new", v)
+}
+
+func (s *server) mine(w http.ResponseWriter, r *http.Request) {
 	cards, err := s.svc.Board(r.Context())
 	if err != nil {
 		s.fail(w, err)
@@ -315,12 +351,61 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	cols := columns()
 	for _, c := range cards {
 		for i := range cols {
-			if slices.Contains(cols[i].Statuses, c.Status) {
-				cols[i].Cards = append(cols[i].Cards, c)
+			for j := range cols[i].Zones {
+				if z := &cols[i].Zones[j]; z.Status == c.Status {
+					z.Cards = append(z.Cards, c)
+				}
 			}
 		}
 	}
-	s.render(w, http.StatusOK, "board", pageView{Page: "board", Notice: s.notice(r), Columns: cols})
+	s.render(w, http.StatusOK, "mine", pageView{Page: "mine", Notice: s.notice(r), Columns: cols})
+}
+
+func (s *server) card(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Redirect(w, r, "/?error=bad", http.StatusSeeOther)
+		return
+	}
+	cards, err := s.svc.Cards(r.Context(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if len(cards) == 0 {
+		http.Redirect(w, r, "/?error=bad", http.StatusSeeOther)
+		return
+	}
+	c := cards[0]
+	step := c.Status
+	if step == "seen" {
+		step = "new"
+	}
+	steps := slices.DeleteFunc(slices.Clone(allMoves), func(m move) bool { // the current one stays, marked
+		return m.Status != step && !slices.Contains(movesFor(c), m)
+	})
+	s.render(w, http.StatusOK, "card", pageView{Page: "card", Notice: s.notice(r), Card: c, Step: step, Steps: steps})
+}
+
+func (s *server) image(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	data, key, err := s.svc.Image(r.Context(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if data == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("ETag", strconv.Quote(key))
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 func (s *server) deadlines(w http.ResponseWriter, r *http.Request) {
@@ -351,13 +436,16 @@ func (s *server) setStatus(w http.ResponseWriter, r *http.Request) {
 		back(url.Values{"error": {"bad"}})
 		return
 	}
-	if r.PostFormValue("page") == "deadlines" {
-		path = "/deadlines"
+	if p := paths[r.PostFormValue("page")]; p != "" {
+		path = p
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		back(url.Values{"error": {"bad"}})
 		return
+	}
+	if r.PostFormValue("page") == "card" {
+		path = fmt.Sprintf("/cards/%d", id)
 	}
 	from, to, reason := r.PostFormValue("from"), r.PostFormValue("status"), r.PostFormValue("reason")
 	if to == "skipped" && strings.TrimSpace(reason) == "" {
@@ -431,33 +519,86 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 
 // ---------- template helpers ----------
 
-var weekdays = [...]string{"нд", "пн", "вт", "ср", "чт", "пт", "сб"}
+var (
+	typeNames = map[string]string{"internship": "Стажування", "grant": "Грант", "event": "Подія", "job": "Робота",
+		"practice": "Практика", "other": "Інше"}
+	formatNames = map[string]string{"remote": "онлайн", "offline": "офлайн", "hybrid": "гібрид"}
+	weekdays    = [...]string{"неділя", "понеділок", "вівторок", "середа", "четвер", "п’ятниця", "субота"}
+	months      = [...]string{"січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня",
+		"вересня", "жовтня", "листопада", "грудня"}
+)
 
-func day(d string) string {
+// date applies f to a YYYY-MM-DD date; anything else is shown as it is.
+func date(d string, f func(time.Time) string) string {
 	t, err := time.Parse(time.DateOnly, d)
 	if err != nil {
 		return d
 	}
-	return fmt.Sprintf("%s, %s", t.Format("02.01.2006"), weekdays[t.Weekday()])
+	return f(t)
 }
 
-func left(n *int) string {
-	switch {
-	case n == nil:
-		return ""
-	case *n < 0:
-		return "минув"
-	case *n == 0:
-		return "сьогодні"
-	case *n == 1:
-		return "завтра"
-	}
-	return fmt.Sprintf("%d дн.", *n)
+func dayNumber(d string) string {
+	return date(d, func(t time.Time) string { return strconv.Itoa(t.Day()) })
 }
+func monthName(d string) string {
+	return date(d, func(t time.Time) string { return months[t.Month()-1] })
+}
+func weekday(d string) string {
+	return date(d, func(t time.Time) string { return weekdays[t.Weekday()] })
+}
+func longDay(d string) string {
+	return date(d, func(t time.Time) string {
+		return fmt.Sprintf("%d %s %d, %s", t.Day(), months[t.Month()-1], t.Year(), weekdays[t.Weekday()])
+	})
+}
+
+// due is the short deadline: how long is left when it is near, the date when it is far.
+func due(c opps.Card) string {
+	if n := c.DaysLeft; n != nil && isOpen(c.Status) {
+		switch {
+		case *n < 0:
+			return "дедлайн минув"
+		case *n == 0:
+			return "сьогодні"
+		case *n == 1:
+			return "завтра"
+		case *n <= 14:
+			return "ще " + days(*n)
+		}
+	}
+	return "до " + dayNumber(c.Deadline) + " " + monthName(c.Deadline)
+}
+
+// days: "2 дні", "5 днів", "21 день".
+func days(n int) string {
+	word := "днів"
+	if n%100 < 11 || n%100 > 14 {
+		switch n % 10 {
+		case 1:
+			word = "день"
+		case 2, 3, 4:
+			word = "дні"
+		}
+	}
+	return fmt.Sprintf("%d %s", n, word)
+}
+
+// when: "12 грудня 2026, субота, 19:00–21:00".
+func when(c opps.Card) string {
+	d, t, _ := strings.Cut(c.EventStart, " ")
+	out := longDay(d)
+	if t != "" {
+		out += ", " + t
+		if c.EventEnd != "" {
+			out += "–" + c.EventEnd
+		}
+	}
+	return out
+}
+
+func urgent(n *int) bool { return n != nil && *n <= 3 }
 
 // isOpen: the deadline still matters for this card (nothing is sent yet).
 func isOpen(status string) bool {
 	return !slices.Contains([]string{"applied", "accepted", "rejected"}, status)
 }
-
-func urgent(n *int) bool { return n != nil && *n <= 3 }

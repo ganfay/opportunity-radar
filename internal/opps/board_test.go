@@ -186,3 +186,23 @@ func TestSkipOverAnotherSkip(t *testing.T) {
 		t.Fatalf("the same skip twice: %v", err)
 	}
 }
+
+// A card can be linked to several posts; the picture is from the post that created it.
+func TestCardPictureIsFromItsFirstPost(t *testing.T) {
+	s, _ := setup(t)
+	id := addCard(t, s, "card", "", "", 50)
+	for i, raw := range []int{3, 5, 4} { // 3 has no picture
+		if _, err := s.DB.Exec(`INSERT INTO opportunity_sources (opportunity_id, raw_item_id) VALUES (?, ?)`, id, raw); err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 {
+			if _, err := s.DB.Exec(`INSERT INTO raw_images (raw_item_id, key, data, updated_at) VALUES (?, 'k', 'x', '')`, raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c, err := s.Cards(ctx, id)
+	if err != nil || c[0].ImageID != 5 {
+		t.Fatalf("picture of post %d (%v), want 5", c[0].ImageID, err)
+	}
+}

@@ -1,95 +1,107 @@
-{{define "head"}}<!doctype html>
-<html lang="uk">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>{{.}} · Opportunity Radar</title>
-<link rel="icon" href="/static/icon.svg">
-<link rel="stylesheet" href="/static/style.css">
-</head>{{end}}
-
 {{define "login"}}{{template "head" "Вхід"}}
 <body class="login">
 <form method="post" action="/login">
-<h1>Opportunity Radar</h1>
-{{with .Error}}<p class="notice" role="alert">{{.}}</p>{{end}}
+<img src="/static/icon.svg" alt="" width="48" height="48">
+<h1>Radar</h1>
+{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 <label for="password">Пароль</label>
 <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required autofocus>
 <button class="primary">Увійти</button>
 </form>
 </body></html>{{end}}
 
-{{define "top"}}<header>
-<strong>Opportunity Radar</strong>
-<nav>
-<a href="/"{{if eq .Page "board"}} aria-current="page"{{end}}>Дошка</a>
-<a href="/deadlines"{{if eq .Page "deadlines"}} aria-current="page"{{end}}>Дедлайни</a>
-</nav>
-<form method="post" action="/logout"><button>Вийти</button></form>
-</header>
-{{$page := .Page}}{{with .Notice}}<div class="notice toast" role="status" tabindex="-1"><p>{{.Text}}</p>
-{{if .Undo}}<form method="post" action="/cards/{{.Card.ID}}/status">
-<input type="hidden" name="from" value="{{.Card.Status}}"><input type="hidden" name="page" value="{{$page}}">
-<button name="status" value="{{.Undo}}">Повернути</button></form>{{end}}</div>{{end}}{{end}}
-
-{{define "foot"}}<footer>Сайт змінює лише статус картки. Події в календарі й нагадування він не чіпає: для них є Telegram-бот.</footer>{{end}}
-
-{{define "title"}}{{if .Link}}<a href="{{.Link}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a>{{else}}{{.Title}}{{end}}{{end}}
-
-{{define "menu"}}{{$c := .Card}}<details>
-<summary aria-label="Змінити статус: {{$c.Title}}">Змінити</summary>
-<form method="post" action="/cards/{{$c.ID}}/status" class="moves">
+{{define "tile"}}{{$c := .Card}}<article class="tile" data-id="{{$c.ID}}">
+{{template "cover" $c}}
+<h3><a href="/cards/{{$c.ID}}">{{$c.Title}}</a></h3>
+<p class="meta"><span>{{typeName $c.Type}}</span>{{template "due" $c}}</p>
+<div class="actions">
+<form method="post" action="/cards/{{$c.ID}}/status">
 <input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
-{{range moves $c}}<button name="status" value="{{.Status}}">{{.Label}}</button>
-{{end}}</form>
-<form method="post" action="/cards/{{$c.ID}}/status" class="skip">
-<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
-<input type="hidden" name="status" value="skipped">
-<input name="reason" list="reasons" maxlength="250" required pattern=".*\S.*" title="Напиши причину" placeholder="Чому ні?" aria-label="Причина відмови">
-<button>Не підходить</button>
-</form>
-</details>{{end}}
+<button name="status" value="interested">Цікаво</button></form>
+<button class="quiet" popovertarget="skip{{$c.ID}}">Ні</button>
+</div>
+<div popover id="skip{{$c.ID}}" class="sheet"><h4>Чому ні?</h4>{{template "skip" .}}</div>
+</article>{{end}}
 
-{{define "reasons"}}<datalist id="reasons"><option value="не мій профіль"><option value="нема часу"><option value="вік / умови"></datalist>{{end}}
-
-{{define "board"}}{{template "head" "Дошка"}}
+{{define "new"}}{{template "head" "Нове"}}
 <body>
 {{template "top" .}}
-<nav class="jump" aria-label="Колонки">{{range $i, $c := .Columns}}<a href="#col{{$i}}">{{$c.Title}} {{len $c.Cards}}</a>{{end}}</nav>
+<main>
+{{$page := .Page}}{{if .Best}}<div class="grid">{{range .Best}}{{template "tile" (card . $page)}}{{end}}</div>
+{{else}}<p class="empty">Нових сильних карток нема. Радар перевіряє джерела щогодини.</p>{{end}}
+{{if .Rest}}<details class="rest"><summary>Ще {{len .Rest}}: слабший збіг</summary>
+<div class="grid">{{range .Rest}}{{template "tile" (card . $page)}}{{end}}</div></details>{{end}}
+</main>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "mini"}}<article class="mini" data-id="{{.ID}}">
+{{template "cover" .}}
+<h3><a href="/cards/{{.ID}}">{{.Title}}</a></h3>
+{{if open .Status}}<p class="meta">{{template "due" .}}</p>{{end}}
+<form method="post" action="/cards/{{.ID}}/status" class="moves" hidden>
+<input type="hidden" name="from" value="{{.Status}}"><input type="hidden" name="page" value="mine">
+{{range moves .}}<button name="status" value="{{.Status}}">{{.Label}}</button>{{end}}</form>
+</article>{{end}}
+
+{{define "mine"}}{{template "head" "Мої"}}
+<body>
+{{template "top" .}}
 <main class="board">
-{{$page := .Page}}{{range $i, $c := .Columns}}<section id="col{{$i}}"{{with .Drop}} data-drop="{{.}}"{{end}}>
-<h2>{{.Title}} <span>{{len .Cards}}</span></h2>
-{{range .Cards}}<article data-id="{{.ID}}" data-status="{{.Status}}">
-<h3>{{template "title" .}}</h3>
-{{with .Org}}<p class="org">{{.}}</p>{{end}}
-<p class="meta">{{if .Deadline}}<span{{if and (open .Status) (urgent .DaysLeft)}} class="urgent"{{end}}>до {{day .Deadline}}{{if open .Status}} · {{left .DaysLeft}}{{end}}</span>{{else}}<span>без дедлайну</span>{{end}}
-<span title="Оцінка ШІ, наскільки підходить">fit {{.FitScore}}</span>
-{{if eq .Status "accepted"}}<span class="ok">прийняли</span>{{else if eq .Status "rejected"}}<span class="no">відмовили</span>{{end}}</p>
-{{template "menu" (card . $page)}}
-</article>
-{{else}}<p class="empty">Порожньо</p>
+{{range .Columns}}<section>
+<h2>{{.Title}}</h2>
+{{range .Zones}}<div class="zone" data-drop="{{.Status}}">{{if .Label}}<h4>{{.Label}}</h4>{{end}}
+{{range .Cards}}{{template "mini" .}}{{else}}<p class="empty">Порожньо</p>{{end}}</div>
 {{end}}</section>
 {{end}}</main>
-{{template "reasons"}}{{template "foot"}}
-<script src="/static/board.js" defer></script>
+{{template "foot"}}
 </body></html>{{end}}
 
 {{define "deadlines"}}{{template "head" "Дедлайни"}}
 <body>
 {{template "top" .}}
-<main class="deadlines">
-<h1>Дедлайни на {{.Period}} днів</h1>
-{{$page := .Page}}{{range .Days}}<section>
-<h2{{if urgent .Left}} class="urgent"{{end}}>{{day .Date}} <span>{{left .Left}}</span></h2>
-{{range .Cards}}<article data-id="{{.ID}}">
-<h3>{{template "title" .}}</h3>
-<p class="meta">{{with .Org}}<span>{{.}}</span>{{end}}<span>{{status .Status}}</span><span title="Оцінка ШІ, наскільки підходить">fit {{.FitScore}}</span></p>
-{{template "menu" (card . $page)}}
-</article>
-{{end}}</section>
-{{else}}<p class="empty">Найближчим часом дедлайнів нема.</p>
+<main class="timeline">
+{{range .Days}}<section>
+<h2{{if urgent .Left}} class="urgent"{{end}}><b>{{dayNumber .Date}}</b> <span>{{monthName .Date}}, {{weekday .Date}}</span></h2>
+<div>{{range .Cards}}<article class="row" data-id="{{.ID}}">
+{{template "cover" .}}
+<div><h3><a href="/cards/{{.ID}}">{{.Title}}</a></h3>
+<p class="meta"><span>{{typeName .Type}}</span><span>{{status .Status}}</span></p></div>
+</article>{{end}}</div></section>
+{{else}}<p class="empty">Найближчі {{.Period}} днів без дедлайнів.</p>
 {{end}}</main>
-{{template "reasons"}}{{template "foot"}}
-<script src="/static/board.js" defer></script>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "card"}}{{$c := .Card}}{{template "head" $c.Title}}
+<body>
+{{template "top" .}}
+<main class="full" data-id="{{$c.ID}}">
+<div class="picture">{{if $c.ImageID}}<img src="/images/{{$c.ImageID}}" alt="Картинка з посту">{{else}}{{template "cover" $c}}{{end}}</div>
+<div class="info">
+<p class="meta"><span>{{typeName $c.Type}}</span>{{template "due" $c}}</p>
+<h1>{{$c.Title}}</h1>
+{{with $c.Org}}<p class="org">{{.}}</p>{{end}}
+{{if $c.Link}}<a class="button primary" href="{{$c.Link}}" target="_blank" rel="noopener noreferrer">Відкрити сторінку</a>{{end}}
+<form method="post" action="/cards/{{$c.ID}}/status" class="steps" aria-label="Статус">
+<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="card">
+{{$now := .Step}}{{range .Steps}}<button name="status" value="{{.Status}}"{{if eq .Status $now}} disabled aria-current="step"{{end}}>{{.Label}}</button>{{end}}
+</form>
+{{if ne $c.Status "skipped"}}<details class="no"><summary>Не підходить</summary>{{template "skip" (card $c "card")}}</details>{{else}}<p class="meta">Ти позначив: не підходить.</p>{{end}}
+</div>
+<div class="text">
+{{with $c.Summary}}<p>{{.}}</p>{{end}}
+{{with $c.Requirements}}<h2>Вимоги</h2><p>{{.}}</p>{{end}}
+{{if or $c.FitReasons $c.Missing}}<h2>Чому радар це показав</h2>
+<ul>{{range $c.FitReasons}}<li>{{.}}</li>{{end}}{{range $c.Missing}}<li class="missing">Бракує: {{.}}</li>{{end}}</ul>{{end}}
+<dl>
+{{if $c.Deadline}}<dt>Дедлайн</dt><dd>{{longDay $c.Deadline}}</dd>{{end}}
+{{if $c.EventStart}}<dt>Коли</dt><dd>{{when $c}}</dd>{{end}}
+{{with formatName $c.Format}}<dt>Формат</dt><dd>{{.}}</dd>{{end}}
+<dt>Збіг</dt><dd>{{$c.FitScore}} зі 100, оцінка ШІ</dd>
+{{range $c.SourceURLs}}<dt>Джерело</dt><dd><a href="{{.}}" target="_blank" rel="noopener noreferrer">Оригінальний пост</a></dd>{{end}}
+</dl>
+</div>
+</main>
+{{template "foot"}}
 </body></html>{{end}}

@@ -37,7 +37,10 @@ type Client struct {
 	Cookie  secrets.Secret // value of the `d` cookie, as the browser stores it
 	HTTP    *http.Client
 	MinGap  time.Duration
+	FileGap time.Duration // pause before each file download
 	last    time.Time
+
+	testFiles string // tests: scheme://host that stands for files.slack.com
 }
 
 func NewClient(workspace string, token, cookie secrets.Secret) *Client {
@@ -47,6 +50,7 @@ func NewClient(workspace string, token, cookie secrets.Secret) *Client {
 		Cookie:  cookie,
 		HTTP:    &http.Client{Timeout: 30 * time.Second},
 		MinGap:  1200 * time.Millisecond, // history is tier 3 (~50/min); stay well below
+		FileGap: 200 * time.Millisecond,
 	}
 }
 
@@ -193,6 +197,29 @@ func (c *Client) Channels(ctx context.Context) ([]Channel, error) {
 	return all, nil
 }
 
+// File is a file attached to a message. Slack makes the thumbnails itself; files that are
+// not pictures (or were deleted) have none, except PDFs, which are not used here.
+type File struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Title    string `json:"title"`
+	Mimetype string `json:"mimetype"`
+	Thumb960 string `json:"thumb_960"`
+	Thumb720 string `json:"thumb_720"`
+	Thumb480 string `json:"thumb_480"`
+	Thumb360 string `json:"thumb_360"`
+	Private  string `json:"url_private"`
+}
+
+// picture returns the best URL of a picture file ("" = not a picture).
+func (f File) picture() string {
+	if f.ID == "" || !strings.HasPrefix(f.Mimetype, "image/") {
+		return ""
+	}
+	// Small pictures have no big thumbnail; the original is then small too.
+	return firstNonEmpty(f.Thumb960, f.Thumb720, f.Thumb480, f.Thumb360, f.Private)
+}
+
 type Message struct {
 	Type       string `json:"type"`
 	Subtype    string `json:"subtype"`
@@ -206,10 +233,7 @@ type Message struct {
 	Edited     *struct {
 		TS string `json:"ts"`
 	} `json:"edited"`
-	Files []struct {
-		Name  string `json:"name"`
-		Title string `json:"title"`
-	} `json:"files"`
+	Files       []File `json:"files"`
 	Attachments []struct {
 		Title     string `json:"title"`
 		TitleLink string `json:"title_link"`

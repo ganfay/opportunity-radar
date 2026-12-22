@@ -107,7 +107,7 @@ func TestNothingWithoutLogin(t *testing.T) {
 	id := s.card("Secret card", "")
 	path := "/cards/" + strconv.FormatInt(id, 10) + "/status"
 	for _, c := range []*http.Cookie{nil, {Name: cookieName, Value: "guess"}, {Name: cookieName, Value: ""}} {
-		for _, req := range [][2]string{{"GET", "/"}, {"GET", "/deadlines"}, {"POST", path}} {
+		for _, req := range [][2]string{{"GET", "/"}, {"GET", "/mine"}, {"GET", "/deadlines"}, {"GET", "/cards/1"}, {"GET", "/images/1"}, {"POST", path}} {
 			res := s.do(req[0], req[1], url.Values{"from": {"new"}, "status": {"applied"}}, c)
 			if res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(res.Header.Get("Location"), "/login") || strings.Contains(body(res), "Secret") {
 				t.Errorf("%v: %d %q", req, res.StatusCode, res.Header.Get("Location"))
@@ -248,7 +248,7 @@ func TestCardTextIsEscaped(t *testing.T) {
 	s := newSite(t)
 	s.card(`<script>alert(1)</script>"onmouseover="x`, "javascript:alert(2)")
 	c := s.login()
-	for _, p := range []string{"/", "/deadlines"} {
+	for _, p := range []string{"/", "/deadlines", "/cards/1", "/cards/1?moved=1&was=applied"} {
 		res := s.do("GET", p, nil, c)
 		b := body(res)
 		if strings.Contains(b, "<script>alert") || strings.Contains(b, "javascript:") || !strings.Contains(b, "&lt;script&gt;") {
@@ -333,5 +333,57 @@ func TestBusyLoginDoesNotCount(t *testing.T) {
 		if len(ts) != 0 {
 			t.Fatal("the try was counted")
 		}
+	}
+}
+
+func TestPicture(t *testing.T) {
+	s := newSite(t)
+	id := s.card("With a picture", "")
+	c := s.login()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.svc.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, raw := range []int{7, 8} { // 8 belongs to no card
+		exec(`INSERT INTO raw_items (id, source, external_id, kind, content_hash, first_seen_at, last_seen_at, last_changed_at)
+			VALUES (?, 'slack', ?, 'slack_message', 'h', '', '', '')`, raw, strconv.Itoa(raw))
+		exec(`INSERT INTO raw_images (raw_item_id, key, data, updated_at) VALUES (?, 'F1', 'jpeg bytes', '')`, raw)
+	}
+	exec(`INSERT INTO opportunity_sources (opportunity_id, raw_item_id) VALUES (?, 7)`, id)
+
+	if b := body(s.do("GET", "/deadlines", nil, c)); !strings.Contains(b, `src="/images/7"`) {
+		t.Error("the card does not show its picture")
+	}
+	res := s.do("GET", "/images/7", nil, c)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" || body(res) != "jpeg bytes" ||
+		!strings.HasPrefix(res.Header.Get("Cache-Control"), "private") {
+		t.Errorf("picture: %d %v", res.StatusCode, res.Header)
+	}
+	for _, p := range []string{"/images/8", "/images/99", "/images/x"} {
+		if res := s.do("GET", p, nil, c); res.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, res.StatusCode)
+		}
+	}
+}
+
+func TestDue(t *testing.T) {
+	n := func(d int) *int { return &d }
+	for _, c := range []struct {
+		left   *int
+		status string
+		want   string
+	}{
+		{n(-1), "applying", "дедлайн минув"}, {n(0), "new", "сьогодні"}, {n(1), "new", "завтра"},
+		{n(2), "new", "ще 2 дні"}, {n(5), "new", "ще 5 днів"}, {n(12), "new", "ще 12 днів"},
+		{n(40), "new", "до 5 січня"}, {n(-9), "applied", "до 5 січня"},
+	} {
+		if got := due(opps.Card{Deadline: "2027-01-05", DaysLeft: c.left, Status: c.status}); got != c.want {
+			t.Errorf("%d: %q, want %q", *c.left, got, c.want)
+		}
+	}
+	if days(21) != "21 день" || days(111) != "111 днів" || days(22) != "22 дні" {
+		t.Error(days(21), days(111), days(22))
 	}
 }
