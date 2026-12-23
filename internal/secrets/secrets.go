@@ -117,6 +117,8 @@ SLACK_D_COOKIE=
 # Telegram bot. Chat id = the only chat the bot listens to.
 TG_BOT_TOKEN=
 TG_CHAT_ID=
+# Password hash for radar web; make it with: radar web passwd
+WEB_PASSWORD_HASH=
 
 # ---- settings (a real environment variable wins) ----
 # Slack workspace (<name>.slack.com) and channels to watch, comma-separated

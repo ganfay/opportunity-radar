@@ -123,6 +123,7 @@ func (c *Collector) item(ctx context.Context, ch Channel, m Message, prior colle
 		Body:       body,
 		Meta:       meta,
 		Version:    version,
+		Image:      firstPicture(m),
 	}, true
 }
 

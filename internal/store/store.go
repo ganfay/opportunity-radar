@@ -35,7 +35,9 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	// immediate: a transaction takes the write lock at BEGIN, where busy_timeout works. The default
+	// (deferred) fails at once with SQLITE_BUSY when another process wrote after its first read.
+	dsn := "file:" + path + "?_txlock=immediate&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -65,11 +67,14 @@ func (s *Store) migrate() error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&n); err != nil {
-			return err
+		applied := func(q interface{ QueryRow(string, ...any) *sql.Row }) (bool, error) {
+			var n int
+			err := q.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&n)
+			return n > 0, err
 		}
-		if n > 0 {
+		if ok, err := applied(s.db); err != nil {
+			return err
+		} else if ok {
 			continue
 		}
 		src, err := migrationsFS.ReadFile(name)
@@ -79,6 +84,14 @@ func (s *Store) migrate() error {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
+		}
+		// Again, now with the write lock: another process may have just done it.
+		if ok, err := applied(tx); err != nil || ok {
+			tx.Rollback()
+			if err != nil {
+				return err
+			}
+			continue
 		}
 		if _, err := tx.Exec(string(src)); err != nil {
 			tx.Rollback()

@@ -1,0 +1,53 @@
+{{define "head"}}<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.}} · Radar</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>{{end}}
+
+{{define "top"}}<header>
+<a class="brand" href="/"><img src="/static/icon.svg" alt="" width="24" height="24">Radar</a>
+<nav>
+<a href="/"{{if eq .Page "new"}} aria-current="page"{{end}}>Нове</a>
+<a href="/mine"{{if eq .Page "mine"}} aria-current="page"{{end}}>Мої</a>
+<a href="/deadlines"{{if eq .Page "deadlines"}} aria-current="page"{{end}}>Дедлайни</a>
+</nav>
+<a class="find" href="/search" aria-label="Пошук" title="Пошук ( / )"{{if eq .Page "search"}} aria-current="page"{{end}}><svg aria-hidden="true"><use href="/static/icons.svg#find"/></svg></a>
+</header>
+{{$page := .Page}}{{$o := .Origin}}{{with .Notice}}<div class="toast" role="status" tabindex="-1"><p>{{.Text}}</p>
+{{if .Undo}}<form method="post" action="/cards/{{.Card.ID}}/status">
+<input type="hidden" name="from" value="{{.Card.Status}}"><input type="hidden" name="page" value="{{$page}}">{{template "list" $o}}
+<button name="status" value="{{.Undo}}">Повернути</button></form>{{end}}</div>{{end}}{{end}}
+
+{{define "foot"}}<footer><span>Календар і нагадування веде Telegram-бот.</span>
+<form method="post" action="/logout"><button class="quiet">Вийти</button></form></footer>
+<script src="/static/app.js" defer></script>{{end}}
+
+{{define "cover"}}{{if .ImageID}}<div class="cover{{if .ImageOdd}} odd{{end}}">{{if .ImageOdd}}<img class="back" src="/images/{{.ImageID}}" alt="" loading="lazy" draggable="false">{{end}}<img src="/images/{{.ImageID}}" alt="" loading="lazy" draggable="false"></div>
+{{else}}<div class="cover drawn {{.Type}}"><svg aria-hidden="true"><use href="/static/icons.svg#{{.Type}}"/></svg><span>{{or .Org (typeName .Type)}}</span></div>{{end}}{{end}}
+
+{{define "due"}}{{if .Deadline}}<span class="due{{if and (open .Status) (urgent .DaysLeft)}} urgent{{end}}">{{due .}}</span>{{end}}{{end}}
+
+{{define "skip"}}<form method="post" action="/cards/{{.Card.ID}}/status" class="chips">
+<input type="hidden" name="from" value="{{.Card.Status}}"><input type="hidden" name="page" value="{{.Page}}">{{template "list" .Origin}}<input type="hidden" name="status" value="skipped">
+<button name="reason" value="не мій профіль">Не мій профіль</button>
+<button name="reason" value="нема часу">Нема часу</button>
+<button name="reason" value="вік / умови">Вік або умови</button>
+</form>
+<form method="post" action="/cards/{{.Card.ID}}/status" class="own">
+<input type="hidden" name="from" value="{{.Card.Status}}"><input type="hidden" name="page" value="{{.Page}}">{{template "list" .Origin}}<input type="hidden" name="status" value="skipped">
+<input name="reason" maxlength="250" required pattern=".*\S.*" title="Напиши причину" placeholder="Інша причина" aria-label="Інша причина">
+<button>Прибрати</button>
+</form>{{end}}
+
+{{define "list"}}{{if .From}}<input type="hidden" name="list" value="{{.From}}">{{with .Query}}<input type="hidden" name="q" value="{{.}}">{{end}}{{end}}{{end}}
+
+{{define "row"}}{{$c := .Card}}<article class="row" data-id="{{$c.ID}}">
+{{template "cover" $c}}
+<div><h3><a href="{{.Origin.Card $c.ID}}">{{$c.Title}}</a></h3>
+<p class="meta"><span>{{typeName $c.Type}}</span><span>{{status $c.Status}}</span>{{if eq .Page "search"}}{{template "due" $c}}{{end}}</p></div>
+</article>{{end}}

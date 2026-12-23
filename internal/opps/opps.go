@@ -724,6 +724,8 @@ type Card struct {
 	SourceURLs   []string `json:"source_urls,omitempty"`
 	ReminderDue  string   `json:"reminder_due,omitempty"`
 	StatusAt     string   `json:"-"`    // when the status last changed (RFC3339, "" = never)
+	ImageID      int64    `json:"-"`    // post whose picture illustrates the card (0 = none); set by withPictures
+	ImageOdd     bool     `json:"-"`    // that picture is a long strip or tall: do not crop it
 	P            float64  `json:"ml_p"` // model: P(the owner wants to see it); -1 = not scored yet
 }
 
@@ -924,9 +926,8 @@ func (s *Service) MarkReminded(ctx context.Context, id int64, kind string) error
 	return err
 }
 
-// SetStatus appends a status event. "skipped" needs a reason: it is training data.
-func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string) error {
-	reason = strings.TrimSpace(reason)
+// validateStatus checks a status change. "skipped" needs a reason: it is training data.
+func validateStatus(status, reason string) error {
 	var p []string
 	if !slices.Contains(Statuses, status) {
 		p = append(p, "status: one of "+strings.Join(Statuses, ", "))
@@ -937,6 +938,15 @@ func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string
 	checkLen(&p, "reason", reason, 0, 500)
 	if len(p) > 0 {
 		return &ValidationError{p}
+	}
+	return nil
+}
+
+// SetStatus appends a status event.
+func (s *Service) SetStatus(ctx context.Context, id int64, status, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if err := validateStatus(status, reason); err != nil {
+		return err
 	}
 	if err := s.exists(ctx, id); err != nil {
 		return err
@@ -984,7 +994,7 @@ func (s *Service) AddFeedback(ctx context.Context, id int64, kind, text string) 
 
 // Cards returns one card by id (any status), for the bot's card view.
 func (s *Service) Cards(ctx context.Context, id int64) ([]Card, error) {
-	return s.cards(ctx, `WHERE o.id = ?`, id)
+	return s.withPictures(ctx)(s.cards(ctx, `WHERE o.id = ?`, id))
 }
 
 // CalendarEvent returns the card's calendar event id ("" = none).

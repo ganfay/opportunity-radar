@@ -1,6 +1,7 @@
 // radar — KSE opportunity radar CLI.
 //
 //	radar collect notion   fetch the source, diff by content hash, store in SQLite
+//	radar images [-days N] download pictures of older Slack posts (once; collect does it for new ones)
 //	radar runs             show the last runs (health of sources)
 //	radar items [-n 20]    show the newest raw items
 //	radar mcp              MCP server (stdio) for the AI normalizer and digest
@@ -8,6 +9,8 @@
 //	radar stats [-days 30] metrics: source health, funnel, AI quality
 //	radar tg sync          read replies in the Telegram bot once: statuses, feedback, /top, /stats, reminders
 //	radar tg serve         the same, always on (long polling): answers in seconds
+//	radar web              the board in a browser: cards by status, deadlines
+//	radar web passwd       make the password hash for it
 //
 // Exit code 2 means "alert": a source returned 0 items or failed.
 package main
@@ -60,7 +63,7 @@ func defaultDBPath() string {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID|mlchart | digest send [-note-file F] | labels [backfill] | ml train|score|eval | mcp")
+	return fmt.Errorf("usage: radar [-db path] collect notion|slack|gmail|all | images [-days N] | google login | slack channels | secrets init|check | runs | items [-n N] | top [-n N] | stats [-days N] | tg sync|serve|preview|card ID|mlchart | digest send [-note-file F] | labels [backfill] | ml train|score|eval | web [-addr A] [-trust-proxy] | web passwd | mcp")
 }
 
 // newNotion: the public Notion site from RADAR_NOTION_SITE / RADAR_NOTION_PAGES.
@@ -240,6 +243,9 @@ func run(args []string) error {
 	if fs.NArg() == 0 {
 		return usage()
 	}
+	if fs.Arg(0) == "web" && fs.Arg(1) == "passwd" { // needs no database
+		return webPasswd()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -310,6 +316,8 @@ func run(args []string) error {
 			return errAlert
 		}
 		return nil
+	case "images": // radar images [-days N]: pictures for posts collected before pictures were stored
+		return imagesCmd(ctx, st, fs.Args()[1:], logf)
 	case "google": // radar google login: connect the KSE account (read-only mail + calendar)
 		if fs.Arg(1) != "login" {
 			return usage()
@@ -339,6 +347,8 @@ func run(args []string) error {
 		return printRuns(ctx, st)
 	case "mcp":
 		return mcpCmd(ctx, st)
+	case "web": // radar web: the board in a browser
+		return webCmd(ctx, st, fs.Args()[1:])
 	case "ml": // radar ml train|score|eval: the Python model in ml/
 		return mlCmd(ctx, st.Path(), fs.Arg(1))
 	case "labels": // radar labels [backfill]: ML training labels
@@ -439,6 +449,7 @@ func collect(ctx context.Context, st *store.Store, c collector.Collector) error 
 	if err != nil {
 		return fmt.Errorf("save run: %w", err)
 	}
+	saveImages(ctx, st, c, res.Items, time.Minute)
 	fmt.Printf("%s run #%d in %s: seen %d, new %d, changed %d, gone %d\n",
 		c.Name(), stats.RunID, time.Since(started).Round(time.Second), stats.Seen, stats.New, stats.Changed, stats.Gone)
 	for _, a := range alerts {

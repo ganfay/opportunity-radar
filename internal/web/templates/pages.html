@@ -1,0 +1,120 @@
+{{define "login"}}{{template "head" "Вхід"}}
+<body class="login">
+<form method="post" action="/login">
+<img src="/static/icon.svg" alt="" width="48" height="48">
+<h1>Radar</h1>
+{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
+<label for="password">Пароль</label>
+<input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required autofocus>
+<button class="primary">Увійти</button>
+</form>
+</body></html>{{end}}
+
+{{define "tile"}}{{$c := .Card}}<article class="tile" data-id="{{$c.ID}}">
+{{template "cover" $c}}
+<h3><a href="{{.Origin.Card $c.ID}}">{{$c.Title}}</a></h3>
+<p class="meta"><span>{{typeName $c.Type}}</span>{{template "due" $c}}</p>
+<div class="actions">
+<form method="post" action="/cards/{{$c.ID}}/status">
+<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="{{.Page}}">
+<button name="status" value="interested">Цікаво</button></form>
+<button class="quiet" popovertarget="skip{{$c.ID}}">Ні</button>
+</div>
+<div popover id="skip{{$c.ID}}" class="sheet"><h4>Чому ні?</h4>{{template "skip" .}}</div>
+</article>{{end}}
+
+{{define "new"}}{{template "head" "Нове"}}
+<body>
+{{template "top" .}}
+<main>
+{{$v := .}}{{if .Best}}<div class="grid">{{range .Best}}{{template "tile" (in . $v)}}{{end}}</div>
+{{else}}<p class="empty">Нових сильних карток нема. Радар перевіряє джерела щогодини.</p>{{end}}
+{{if .Rest}}<details class="rest"><summary>Ще {{len .Rest}}: слабший збіг</summary>
+<div class="grid">{{range .Rest}}{{template "tile" (in . $v)}}{{end}}</div></details>{{end}}
+</main>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "mini"}}<article class="mini" data-id="{{.ID}}">
+{{template "cover" .}}
+<h3><a href="/cards/{{.ID}}?from=mine">{{.Title}}</a></h3>
+{{if open .Status}}<p class="meta">{{template "due" .}}</p>{{end}}
+<form method="post" action="/cards/{{.ID}}/status" class="moves" hidden>
+<input type="hidden" name="from" value="{{.Status}}"><input type="hidden" name="page" value="mine">
+{{range moves .}}<button name="status" value="{{.Status}}">{{.Label}}</button>{{end}}</form>
+</article>{{end}}
+
+{{define "mine"}}{{template "head" "Мої"}}
+<body>
+{{template "top" .}}
+<main class="board">
+{{range .Columns}}<section>
+<h2>{{.Title}}</h2>
+{{range .Zones}}<div class="zone" data-drop="{{.Status}}">{{if .Label}}<h4>{{.Label}}</h4>{{end}}
+{{range .Cards}}{{template "mini" .}}{{else}}<p class="empty">Порожньо</p>{{end}}</div>
+{{end}}</section>
+{{end}}</main>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "deadlines"}}{{template "head" "Дедлайни"}}
+<body>
+{{template "top" .}}
+<main class="timeline">
+{{$v := .}}{{range .Days}}<section>
+<h2{{if urgent .Left}} class="urgent"{{end}}><b>{{dayNumber .Date}}</b> <span>{{monthName .Date}}, {{weekday .Date}}</span></h2>
+<div>{{range .Cards}}{{template "row" (in . $v)}}{{end}}</div></section>
+{{else}}<p class="empty">Найближчі {{.Period}} днів без дедлайнів.</p>
+{{end}}</main>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "card"}}{{$c := .Card}}{{template "head" $c.Title}}
+<body>
+{{template "top" .}}
+<main class="full">
+<div class="bar"><a class="back" href="{{.Origin.Path}}"><svg aria-hidden="true"><use href="/static/icons.svg#left"/></svg>{{.Origin.Title}}</a>
+{{if .Pos}}<nav aria-label="Картки списку">
+{{if .Prev}}<a class="prev" href="{{.Origin.Card .Prev}}" aria-label="Попередня картка"><svg aria-hidden="true"><use href="/static/icons.svg#left"/></svg></a>{{else}}<span class="off"><svg aria-hidden="true"><use href="/static/icons.svg#left"/></svg></span>{{end}}
+<span>{{.Pos}} з {{.Total}}</span>
+{{if .Next}}<a class="next" href="{{.Origin.Card .Next}}" aria-label="Наступна картка"><svg aria-hidden="true"><use href="/static/icons.svg#right"/></svg></a>{{else}}<span class="off"><svg aria-hidden="true"><use href="/static/icons.svg#right"/></svg></span>{{end}}
+</nav>{{end}}</div>
+<div class="picture">{{if $c.ImageID}}<img src="/images/{{$c.ImageID}}" alt="Картинка з посту">{{else}}{{template "cover" $c}}{{end}}</div>
+<div class="info">
+<p class="meta"><span>{{typeName $c.Type}}</span>{{template "due" $c}}</p>
+<h1>{{$c.Title}}</h1>
+{{with $c.Org}}<p class="org">{{.}}</p>{{end}}
+{{if $c.Link}}<a class="button primary" href="{{$c.Link}}" target="_blank" rel="noopener noreferrer">Відкрити сторінку</a>{{end}}
+<form method="post" action="/cards/{{$c.ID}}/status" class="steps" aria-label="Статус">
+<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="card">{{template "list" .Origin}}
+{{$now := .Step}}{{range .Steps}}<button name="status" value="{{.Status}}"{{if eq .Status $now}} disabled aria-current="step"{{end}}>{{.Label}}</button>{{end}}
+</form>
+{{if ne $c.Status "skipped"}}<details class="no"><summary>Не підходить</summary>{{template "skip" (card $c .Origin)}}</details>{{else}}<p class="meta">Відхилено. Щоб повернути, вибери статус вище.</p>{{end}}
+</div>
+<div class="text">
+{{with $c.Summary}}<p>{{.}}</p>{{end}}
+{{with $c.Requirements}}<h2>Вимоги</h2><p>{{.}}</p>{{end}}
+{{if or $c.FitReasons $c.Missing}}<h2>Чому радар це показав</h2>
+<ul>{{range $c.FitReasons}}<li>{{.}}</li>{{end}}{{range $c.Missing}}<li class="missing">Бракує: {{.}}</li>{{end}}</ul>{{end}}
+<dl>
+{{if $c.Deadline}}<dt>Дедлайн</dt><dd>{{longDay $c.Deadline}}</dd>{{end}}
+{{if $c.EventStart}}<dt>Коли</dt><dd>{{when $c}}</dd>{{end}}
+{{with formatName $c.Format}}<dt>Формат</dt><dd>{{.}}</dd>{{end}}
+<dt>Збіг</dt><dd>{{$c.FitScore}} зі 100, оцінка ШІ</dd>
+{{range $c.SourceURLs}}<dt>Джерело</dt><dd><a href="{{.}}" target="_blank" rel="noopener noreferrer">Оригінальний пост</a></dd>{{end}}
+</dl>
+</div>
+</main>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "search"}}{{template "head" "Пошук"}}
+<body>
+{{template "top" .}}
+<main class="results">
+<form action="/search" role="search"><input type="search" name="q" value="{{.Query}}" maxlength="100" placeholder="Назва, організація або слово з опису" aria-label="Пошук" {{if not .Query}}autofocus{{end}}><button class="primary">Знайти</button></form>
+{{$v := .}}{{range .Found}}{{template "row" (in . $v)}}
+{{else}}<p class="empty">{{if .Query}}Нічого не знайдено. Спробуй коротше слово.{{else}}Шукає по всіх картках, також відхилених і минулих.{{end}}</p>
+{{end}}</main>
+{{template "foot"}}
+</body></html>{{end}}

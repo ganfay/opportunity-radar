@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 )
 
 // Item is one unit of source content: a database row, a page section, a Slack message.
@@ -19,6 +20,21 @@ type Item struct {
 	Body       string
 	Meta       map[string]any // structured fields; must be JSON-serializable
 	Version    string         // source edit marker; not part of the hash
+	Image      *Image         // main picture, if any; not part of the hash: the AI reads text only
+}
+
+// Image is a picture the source can download. The web board shows it.
+type Image struct {
+	Key string // stable id of the file in the source
+	URL string
+}
+
+// ErrImageGone: the file was deleted; asking again is useless. Any other error may pass.
+var ErrImageGone = errors.New("the file is gone")
+
+// ImageFetcher is a collector that can download the pictures it found.
+type ImageFetcher interface {
+	FetchImage(ctx context.Context, img Image) ([]byte, error)
 }
 
 // Hash is the content fingerprint used for diffing. Version is excluded on purpose:

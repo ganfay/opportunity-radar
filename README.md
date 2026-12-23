@@ -112,7 +112,7 @@ the version in `ml_runs` and checks its SHA-256 first (joblib files are pickles)
   healthy run.
 - **Prompt injection.** Post text is data. The radar's MCP server gives the LLM only extraction tools
   (read posts, save / skip, facts) and read-only views; statuses, labels, reminders and digest state
-  change only through the owner's taps in the bot. Every tool input is validated by code, card links
+  change only through the owner's taps in the bot (statuses also on the password-protected web board). Every tool input is validated by code, card links
   must appear in the source post, the LLM's free note is HTML-escaped (no links), and SQLite `CHECK`
   constraints are the last line of defense. The agent IDE that runs the LLM can expose other tools of
   its own; the daily prompt forbids them, but that is a prompt, not a sandbox: a local extractor
@@ -148,10 +148,14 @@ one private file. See [`.env.example`](.env.example). A real environment variabl
 
 ```bash
 ./radar collect all|notion|slack|gmail   # fetch, diff by hash, store
+./radar images -days 60                   # once: pictures for Slack posts collected before (collect does it for new ones)
 ./radar runs | items -n 20 | top -n 10    # source health, newest posts, best open cards
 ./radar stats -days 30                    # funnel: found → cards → shown → interested → applied
 ./radar mcp                               # MCP server on stdio (for the LLM normalizer)
 ./radar tg serve                          # Telegram bot, always on (systemd)
+./radar web passwd                        # print the password hash; put the line into secrets.env
+./radar web                               # the board in a browser, http://127.0.0.1:8090
+./radar web -trust-proxy                  # the same behind your own HTTPS proxy (login limit per visitor)
 ./radar digest send -note-file F          # score new cards, build and send the digest if the slot is due
 ./radar digest show                       # print the digest that would go out now (sends nothing)
 ./radar labels [backfill]                 # label counts / turn old statuses into labels
@@ -169,6 +173,8 @@ cmd/radar/            CLI, Telegram bot, digest, MCP wiring
 internal/collector/   notion, slack, gmail (no AI)
 internal/opps/        cards, validation, statuses, reminders, labels, model-based selection
 internal/store/       SQLite + migrations
+internal/picture/     downloaded picture -> small clean JPEG
+internal/web/         the board: server-side HTML, one password, no JS framework
 internal/mcp/         small dependency-free MCP server (stdio JSON-RPC)
 internal/google/      OAuth (PKCE), Calendar
 ml/                   Python model: dataset, evaluate, train, score
