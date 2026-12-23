@@ -176,6 +176,16 @@ func (s *Service) MarkReminderSent(ctx context.Context, reminderID int64) error 
 	return err
 }
 
+// RestoreReminder brings back the reminder that DueReminders cancelled when the card was
+// closed, if its day is still ahead. Returns the date of the pending reminder ("" = none).
+func (s *Service) RestoreReminder(ctx context.Context, id int64) (string, error) {
+	_, err := s.DB.ExecContext(ctx, `UPDATE reminders SET sent_at = NULL WHERE id = (
+			SELECT id FROM reminders WHERE opportunity_id = ?1 AND sent_at = 'cancelled' AND remind_on >= ?2 ORDER BY id DESC LIMIT 1)
+		AND NOT EXISTS (SELECT 1 FROM reminders WHERE opportunity_id = ?1 AND sent_at IS NULL)`,
+		id, s.now().Local().Format(dateLayout))
+	return s.PendingReminder(ctx, id), err
+}
+
 // PendingReminder returns the date of a card's pending reminder ("" if none).
 func (s *Service) PendingReminder(ctx context.Context, id int64) string {
 	var on string
