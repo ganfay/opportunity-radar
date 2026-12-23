@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,8 @@ import (
 var skipReasons = []struct{ key, text string }{
 	{"p", "не мій профіль"}, {"t", "нема часу"}, {"a", "вік / умови"}, {"o", "інше"},
 }
+
+var formatUA = map[string]string{"remote": "онлайн", "offline": "офлайн", "hybrid": "гібрид"}
 
 // validFrom: the statuses in which each button is shown.
 var validFrom = map[string][]string{
@@ -59,16 +62,20 @@ func cardView(c opps.Card, note string) string {
 		b.WriteString("🏢 " + html.EscapeString(clip(c.Org, 60)) + "\n")
 	}
 	if c.Format != "" {
-		b.WriteString("📍 " + html.EscapeString(clip(c.Format, 60)) + "\n")
+		b.WriteString("📍 " + html.EscapeString(clip(cmp.Or(formatUA[c.Format], c.Format), 60)) + "\n")
 	}
 	if c.Summary != "" {
 		b.WriteString("\n" + html.EscapeString(clip(c.Summary, 400)) + "\n")
 	}
+	var why []string // folded: one tap opens it
 	for _, r := range c.FitReasons {
-		b.WriteString("💡 " + html.EscapeString(clip(r, 150)) + "\n")
+		why = append(why, "💡 "+html.EscapeString(clip(r, 150)))
 	}
 	for _, m := range c.Missing {
-		b.WriteString("⚠️ " + html.EscapeString(clip(m, 150)) + "\n")
+		why = append(why, "⚠️ "+html.EscapeString(clip(m, 150)))
+	}
+	if len(why) > 0 {
+		b.WriteString("\n<blockquote expandable><b>Чому радар це показав</b>\n" + strings.Join(why, "\n") + "</blockquote>\n")
 	}
 	if note != "" {
 		b.WriteString("\n" + note)

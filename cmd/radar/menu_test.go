@@ -433,3 +433,14 @@ func TestNeighbourAfterTheListChanged(t *testing.T) {
 	c.press(101, "Наступна")
 	c.want(101, "Job 05")
 }
+
+func TestShortTitle(t *testing.T) {
+	for in, want := range map[string]string{
+		"Стажування: Real Estate Intern": "Real Estate Intern", "Стипендійна програма «Рух»": "«Рух»",
+		"Стажування у Канаді": "Стажування у Канаді", "Стажування ": "Стажування ", "Netflix": "Netflix",
+	} {
+		if got := shortTitle(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

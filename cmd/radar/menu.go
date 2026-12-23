@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ganfay/opportunity-radar/internal/opps"
 	"github.com/ganfay/opportunity-radar/internal/telegram"
@@ -248,7 +250,19 @@ func cardTitle(c opps.Card) string {
 		}
 		s += " · "
 	}
-	return s + clip(c.Title, 60)
+	return s + clip(shortTitle(c.Title), 60)
+}
+
+// shortTitle drops the word that the type icon already says: about 30 letters fit on a phone.
+func shortTitle(t string) string {
+	for _, p := range []string{"Стажування: ", "Стажування ", "Стипендійна програма ", "Стипендія "} {
+		if rest, ok := strings.CutPrefix(t, p); ok {
+			if r, _ := utf8.DecodeRuneInString(rest); unicode.IsUpper(r) || r == '«' { // not "у Канаді"
+				return rest
+			}
+		}
+	}
+	return t
 }
 
 // cardButtons: the answers that make sense for the card's status.
