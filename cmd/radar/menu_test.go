@@ -444,3 +444,45 @@ func TestShortTitle(t *testing.T) {
 		}
 	}
 }
+
+// /top longer than one message: the menu must not eat a part of it.
+func TestLongListIsNotTheWorkingMessage(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, tuesday)
+	for i := range 40 {
+		if _, err := w.st.DB().Exec(`INSERT INTO opportunities (title, type, link, fit_score, created_at, updated_at) VALUES (?, 'job', ?, 70, 'x', 'x')`,
+			fmt.Sprintf("Job %02d %s", i, strings.Repeat("а", 50)), "https://x.example/"+strings.Repeat("b", 150)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newChat(t, w)
+	if err := c.b.menuSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.b.tap(ctx, 50, "all"); err != nil {
+		t.Fatal(err)
+	}
+	parts := len(c.msgs) - 1
+	if parts < 2 {
+		t.Fatalf("%d parts, the test needs a long list", parts)
+	}
+	last := c.next
+	c.press(last, "☰ Меню")
+	c.press(c.next, "🆕")
+	if err := c.b.menuSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.want(last, "[☰ Меню]", "Job")
+	if len(c.msgs) != parts+1 {
+		t.Fatalf("%d messages, want %d parts and one menu", len(c.msgs), parts)
+	}
+	// An edit that fails for a while: a card from the digest still opens.
+	c.answer = "Too Many Requests: retry after 3"
+	if _, err := c.b.tap(ctx, 50, fmt.Sprintf("o:%d", w.ids["strong"])); err != nil {
+		t.Fatal(err)
+	}
+	c.want(c.next, "strong")
+	if len(c.msgs) != parts+1 {
+		t.Fatalf("%d messages after a failed edit", len(c.msgs))
+	}
+}

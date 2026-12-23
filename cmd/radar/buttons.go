@@ -203,12 +203,20 @@ const workMsgKey = "tg_work_msg"
 // every tap. The working message is reused while it is the tapped one or below it (so
 // the student sees it change); otherwise a new one replaces it.
 func (b *bot) show(ctx context.Context, tapped int64, text string, kb [][]telegram.Button) error {
+	if utf8.RuneCountInString(text) > telegram.MaxText {
+		// Several messages: not the working one, or the next tap would remove only a part.
+		_, err := b.tg.SendKB(ctx, b.chatID, text, kb, true)
+		return err
+	}
 	last, err := b.st.GetKV(ctx, workMsgKey)
 	if err != nil {
 		return err
 	}
-	if id, _ := strconv.ParseInt(last, 10, 64); id >= tapped && utf8.RuneCountInString(text) <= telegram.MaxText {
-		return b.replace(ctx, id, text, kb)
+	if id, _ := strconv.ParseInt(last, 10, 64); id >= tapped {
+		// Any failure (deleted, too many requests): try a new message, it replaces the old one.
+		if err := b.tg.Edit(ctx, b.chatID, id, text, kb); err == nil {
+			return nil
+		}
 	}
 	return b.sendWork(ctx, text, kb)
 }
@@ -218,7 +226,7 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		return b.labelTap(ctx, msgID, data)
 	}
 	if data == "all" {
-		return "", b.show(ctx, msgID, tgTop(ctx, b.svc), [][]telegram.Button{{button("☰ Меню", "g:h")}})
+		return "", b.show(ctx, msgID, tgTop(ctx, b.svc), [][]telegram.Button{{button("☰ Меню", "menu")}})
 	}
 	if data == "menu" || strings.HasPrefix(data, "g:") {
 		put := b.replace

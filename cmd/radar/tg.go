@@ -189,9 +189,11 @@ func tgServe(ctx context.Context, st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	if err := b.tg.SetCommands(ctx, menuCommands); err != nil { // the "/" list; the bot works without it
+	quick, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := b.tg.SetCommands(quick, menuCommands); err != nil { // the "/" list; the bot works without it
 		fmt.Fprintln(os.Stderr, "tg: commands:", err)
 	}
+	cancel()
 	fmt.Println("tg serve: listening")
 	backoff := 5 * time.Second
 	var lastReminders time.Time
