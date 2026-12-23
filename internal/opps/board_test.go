@@ -220,3 +220,51 @@ func TestCardPictureIsFromTheRightPost(t *testing.T) {
 		t.Fatalf("picture of post %d odd=%v, want 4", c.ImageID, c.ImageOdd)
 	}
 }
+
+// 👎 is an answer: 21 of 39 "new" cards on the first board were already rejected this way.
+func TestRejectedByLabelIsNotNew(t *testing.T) {
+	s, _ := setup(t)
+	id := addCard(t, s, "Card", s.now().AddDate(0, 0, 5).Format(dateLayout), "", 80)
+	shown := func() [2]int {
+		t.Helper()
+		b, err := s.Board(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.Deadlines(ctx, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if top, err := s.Top(ctx, 10, 0, false); err != nil || len(top) != len(b) {
+			t.Fatalf("/top shows %d cards, the board %d (%v)", len(top), len(b), err)
+		}
+		return [2]int{len(b), len(d)}
+	}
+	label := func(v *int) {
+		t.Helper()
+		if err := s.SetLabel(ctx, id, 0, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	no, yes := 0, 1
+	yesCard, gone := [2]int{1, 1}, [2]int{}
+	for i, x := range []struct {
+		v    *int
+		want [2]int
+	}{{&yes, yesCard}, {&no, gone}, {nil, yesCard}, {&no, gone}} {
+		label(x.v)
+		if got := shown(); got != x.want {
+			t.Fatalf("step %d: %v, want %v", i, got, x.want)
+		}
+	}
+	if found, err := s.Search(ctx, "card", 5); err != nil || len(found) != 1 {
+		t.Fatalf("search: %d, %v", len(found), err)
+	}
+	// He changed his mind: the status is newer than 👎.
+	if err := s.MoveStatus(ctx, id, "new", "interested", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(); got != yesCard {
+		t.Fatalf("interested after 👎: %v", got)
+	}
+}

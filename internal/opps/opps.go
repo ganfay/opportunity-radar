@@ -782,6 +782,7 @@ func (s *Service) Top(ctx context.Context, n, minFit int, fresh bool) ([]Card, e
 			AND NOT EXISTS (SELECT 1 FROM digest_shown d WHERE d.opportunity_id = o.id)`
 	}
 	return s.cards(ctx, where+` AND (o.deadline IS NULL OR o.deadline >= ?) AND o.fit_score >= ?
+		AND `+notRejected+`
 		ORDER BY COALESCE(ms.p, o.fit_score / 100.0) DESC, o.deadline IS NULL, o.deadline, o.id DESC LIMIT ?`, s.today(), minFit, n)
 }
 

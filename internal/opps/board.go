@@ -8,13 +8,19 @@ import (
 	"strings"
 )
 
+// notRejected: he can say no without a status, with 👎 in /label or under the digest.
+// Such a card stays "new", but it must not come back to him as new. Search still finds it.
+const notRejected = `NOT (COALESCE(st.status, 'new') IN ('new', 'seen') AND COALESCE(
+	(SELECT l.label FROM labels l WHERE l.opportunity_id = o.id ORDER BY l.id DESC LIMIT 1), 1) = 0)`
+
 // Board returns the cards of the web board: open cards the student has not answered
-// (only while the deadline is ahead), and every card he acted on, except skipped ones.
+// (only while the deadline is ahead, and not after 👎), and every card he acted on, except skipped ones.
 // A passed deadline does not hide an "interested"/"applying" card: he must see he missed it.
 // Best new cards first, the rest by the nearest deadline.
 func (s *Service) Board(ctx context.Context) ([]Card, error) {
 	return s.withPictures(ctx)(s.cards(ctx, `WHERE COALESCE(st.status, 'new') <> 'skipped'
 		AND (COALESCE(st.status, 'new') NOT IN ('new', 'seen') OR o.deadline IS NULL OR o.deadline >= ?)
+		AND `+notRejected+`
 		ORDER BY CASE WHEN COALESCE(st.status, 'new') IN ('new', 'seen') THEN COALESCE(ms.p, o.fit_score / 100.0) END DESC,
 			o.deadline IS NULL, o.deadline, o.id DESC`, s.today()))
 }
@@ -47,7 +53,7 @@ func (s *Service) Search(ctx context.Context, query string, limit int) ([]Card, 
 // days (today included). Unlike Upcoming, it does not drop low-fit cards.
 func (s *Service) Deadlines(ctx context.Context, days int) ([]Card, error) {
 	return s.withPictures(ctx)(s.cards(ctx, `WHERE o.deadline BETWEEN ? AND ?
-		AND COALESCE(st.status, 'new') IN ('new', 'seen', 'interested', 'applying')
+		AND COALESCE(st.status, 'new') IN ('new', 'seen', 'interested', 'applying') AND `+notRejected+`
 		ORDER BY o.deadline, o.fit_score DESC, o.id`, s.today(), s.now().AddDate(0, 0, days).Format(dateLayout)))
 }
 
