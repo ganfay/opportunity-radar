@@ -302,3 +302,134 @@ func TestOldAnswerDoesNotUndoApplied(t *testing.T) {
 		t.Fatalf("status %s", card.Status)
 	}
 }
+
+// A stale button must not overwrite an answer given later by text or on the web board.
+func TestStaleButtonsChangeNothing(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, tuesday)
+	c := newChat(t, w)
+	if err := c.b.menuSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ids["strong"]
+	for _, x := range []struct{ now, data string }{
+		{"applied", "n:%d"}, {"applied", "r:%d:p"}, {"accepted", "r:%d:t"}, {"rejected", "t:%d"},
+		{"accepted", "s:%d:applied"}, {"skipped", "s:%d:applying"}, {"new", "s:%d:accepted"}, {"skipped", "t:%d"},
+	} {
+		if err := w.svc.SetStatus(ctx, id, x.now, "причина"); err != nil {
+			t.Fatal(err)
+		}
+		toast, err := c.b.tap(ctx, 101, fmt.Sprintf(x.data, id))
+		if err != nil || !strings.HasPrefix(toast, "Вже: ") {
+			t.Errorf("%s on %s: toast %q, %v", x.data, x.now, toast, err)
+		}
+		if card, _ := c.b.card(ctx, id); card.Status != x.now {
+			t.Errorf("%s changed %s to %s", x.data, x.now, card.Status)
+		}
+		if strings.Contains(c.msgs[101].Text, "чому?") {
+			t.Errorf("%s on %s asks for a reason", x.data, x.now)
+		}
+	}
+}
+
+func TestAppliedByMistake(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, tuesday)
+	c := newChat(t, w)
+	id := w.ids["strong"]
+	on, err := w.svc.Remind(ctx, id, "20.12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tap := func(data string) {
+		t.Helper()
+		if _, err := c.b.tap(ctx, 101, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.b.menuSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	applied := func() int {
+		s, err := w.svc.Stats(ctx, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.AppliedThisMonth
+	}
+	tap(fmt.Sprintf("y:%d", id))
+	for range 3 {
+		tap(fmt.Sprintf("s:%d:applied", id))
+	}
+	if _, err := w.svc.DueReminders(ctx); err != nil { // the bot does it every 5 minutes: cancels the reminder
+		t.Fatal(err)
+	}
+	if applied() != 1 || w.svc.PendingReminder(ctx, id) != "" {
+		t.Fatalf("applied %d, reminder %q", applied(), w.svc.PendingReminder(ctx, id))
+	}
+	tap(fmt.Sprintf("s:%d:applying", id))
+	if applied() != 0 || w.svc.PendingReminder(ctx, id) != on {
+		t.Fatalf("after undo: applied %d, reminder %q, want 0 and %s", applied(), w.svc.PendingReminder(ctx, id), on)
+	}
+	tap(fmt.Sprintf("s:%d:applied", id))
+	if applied() != 1 {
+		t.Fatalf("applied again: %d", applied())
+	}
+	var events int
+	if err := w.st.DB().QueryRow(`SELECT COUNT(*) FROM status_events WHERE opportunity_id = ?`, id).Scan(&events); err != nil || events != 4 {
+		t.Fatalf("%d status events, want 4: a repeated tap is not an event (%v)", events, err)
+	}
+}
+
+func TestReminderButton(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, tuesday)
+	c := newChat(t, w)
+	if err := c.b.menuSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id := w.ids["strong"]
+	_, _ = c.b.tap(ctx, 101, fmt.Sprintf("m:%d", id))
+	on, err := w.svc.Remind(ctx, id, "20.12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.b.tap(ctx, 101, fmt.Sprintf("m:%d", id)); err != nil || w.svc.PendingReminder(ctx, id) != on {
+		t.Fatalf("a second «Може» moved the reminder: %q, %v", w.svc.PendingReminder(ctx, id), err)
+	}
+	late := w.ids["summer"]
+	if _, err := w.st.DB().Exec(`UPDATE opportunities SET deadline = '2026-12-01' WHERE id = ?`, late); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"t", "m"} {
+		if _, err := c.b.tap(ctx, 101, fmt.Sprintf("%s:%d", a, late)); err != nil || w.svc.PendingReminder(ctx, late) != "" {
+			t.Fatalf("%s: a reminder after the deadline is never sent, do not promise it (%v)", a, err)
+		}
+		c.want(101, "!Нагадай")
+	}
+}
+
+// The list on the screen is old: the way on starts from where the card is now.
+func TestNeighbourAfterTheListChanged(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, tuesday)
+	for i := range 9 {
+		if _, err := w.st.DB().Exec(`INSERT INTO opportunities (title, type, fit_score, created_at, updated_at) VALUES (?, 'job', ?, 'x', 'x')`,
+			fmt.Sprintf("Job %02d", i), 99-i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newChat(t, w)
+	if err := c.b.menuSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.press(101, "🆕")
+	if _, err := w.st.DB().Exec(`INSERT INTO status_events (opportunity_id, status, created_at)
+		SELECT id, 'interested', 'x' FROM opportunities WHERE title IN ('Job 00', 'Job 01', 'Job 02')`); err != nil {
+		t.Fatal(err)
+	}
+	c.press(101, "💼 Job 04")
+	c.press(101, "✅ Так")
+	c.press(101, "Наступна")
+	c.want(101, "Job 05")
+}

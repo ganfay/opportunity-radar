@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +25,17 @@ import (
 var skipReasons = []struct{ key, text string }{
 	{"p", "не мій профіль"}, {"t", "нема часу"}, {"a", "вік / умови"}, {"o", "інше"},
 }
+
+// validFrom: the statuses in which each button is shown.
+var validFrom = map[string][]string{
+	"y": openAnswers, "m": openAnswers, "n": openAnswers, "r": openAnswers,
+	"t":          {"new", "seen", "interested", "applying"},
+	"s:applied":  {"applying", "applied"},
+	"s:accepted": {"applied", "accepted", "rejected"}, "s:rejected": {"applied", "accepted", "rejected"},
+	"s:applying": {"applied", "accepted", "rejected", "applying"},
+}
+
+var openAnswers = []string{"new", "seen", "interested", "applying", "skipped"}
 
 // cardView is one card opened from the digest; note is the result of the last tap.
 func cardView(c opps.Card, note string) string {
@@ -137,13 +150,18 @@ func (b *bot) fromCalendar(ctx context.Context, id int64) string {
 	if b.gcal == nil || evs == "" {
 		return ""
 	}
-	for _, ev := range strings.Split(evs, ",") {
-		if err := b.gcal.DeleteEvent(ctx, ev); err != nil {
+	ids := strings.Split(evs, ",")
+	for len(ids) > 0 {
+		if err := b.gcal.DeleteEvent(ctx, ids[0]); err != nil {
+			fmt.Fprintln(os.Stderr, "tg: calendar:", err)
+			return "\n⚠️ не зміг прибрати з календаря, видали подію вручну"
+		}
+		ids = ids[1:]
+		if err := b.svc.SetCalendarEvent(ctx, id, strings.Join(ids, ",")); err != nil {
 			fmt.Fprintln(os.Stderr, "tg: calendar:", err)
 			return ""
 		}
 	}
-	_ = b.svc.SetCalendarEvent(ctx, id, "")
 	return "\n📅 прибрав з календаря"
 }
 
@@ -223,15 +241,34 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		}
 		return b.replace(ctx, msgID, text, kb)
 	}
-	if parts[0] == "y" || parts[0] == "m" { // an old message: "так" must not undo "подав"
-		c, err := b.card(ctx, id)
-		if err != nil {
+	// Buttons stay in the chat for ever, and he also answers by text and on the web board. A
+	// button works only from the statuses it is shown for, so an old one cannot undo "подав".
+	var was opps.Card
+	if action := parts[0]; strings.Contains("ymnrts", action) && action != "" {
+		if was, err = b.card(ctx, id); err != nil {
 			return "", err
 		}
-		if c.Status == "applied" || c.Status == "accepted" || c.Status == "rejected" {
-			return "Вже: " + statusUA[c.Status], edit("", nil)
+		if action == "s" {
+			action += ":" + strings.Join(parts[2:], ":")
+		}
+		valid, ok := validFrom[action]
+		if !ok {
+			return "", fmt.Errorf("невідома кнопка")
+		}
+		if !slices.Contains(valid, was.Status) {
+			return "Вже: " + statusUA[was.Status], edit("", nil)
 		}
 	}
+	// move is atomic: false = the status has changed since the check above.
+	move := func(to, reason string) (bool, error) {
+		err := b.svc.MoveStatus(ctx, id, was.Status, to, reason)
+		if errors.Is(err, opps.ErrStatusChanged) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	const changed = "Статус щойно змінився"
+	late := was.DaysLeft != nil && *was.DaysLeft < 0
 	switch parts[0] {
 	case "x": // 🎲 / weekly review under the digest: a label only, the card status does not change
 		if len(parts) < 3 || (parts[2] != "0" && parts[2] != "1") {
@@ -267,11 +304,18 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		if !ok {
 			return "", fmt.Errorf("невідома кнопка")
 		}
-		if c, err := b.card(ctx, id); err != nil {
+		if ok, err := move(to, ""); err != nil {
 			return "", err
-		} else if c.Status != to { // a double tap must not count twice
-			if err := b.svc.SetStatus(ctx, id, to, ""); err != nil {
+		} else if !ok {
+			return changed, edit("", nil)
+		}
+		if to == "applying" { // the reminder was cancelled when he pressed "Подав"
+			on, err := b.svc.RestoreReminder(ctx, id)
+			if err != nil {
 				return "", err
+			}
+			if on != "" {
+				note += " · ⏰ нагадаю " + humanDate(on)
 			}
 		}
 		if to == "applied" {
@@ -281,20 +325,35 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		}
 		return statusUA[to], edit(note, nil)
 	case "y":
-		if err := b.svc.SetStatus(ctx, id, "applying", ""); err != nil {
+		if ok, err := move("applying", ""); err != nil {
 			return "", err
+		} else if !ok {
+			return changed, edit("", nil)
 		}
 		return "✅ подаюсь", edit("✅ <b>Так</b> → подаюсь. Коли подаси, натисни «📨 Подав»."+b.toCalendar(ctx, id), nil)
 	case "m":
-		if err := b.svc.SetStatus(ctx, id, "interested", ""); err != nil {
+		if ok, err := move("interested", ""); err != nil {
 			return "", err
+		} else if !ok {
+			return changed, edit("", nil)
 		}
-		on, err := b.svc.Remind(ctx, id, "")
-		if err != nil {
-			return "", err
+		if late {
+			return "🤔 цікаво", edit("🤔 <b>Може</b>. Дедлайн уже минув, тому без нагадування", nil)
+		}
+		on := ""
+		if was.Status == "interested" { // a second tap keeps the date he chose
+			on = b.svc.PendingReminder(ctx, id)
+		}
+		if on == "" {
+			if on, err = b.svc.Remind(ctx, id, ""); err != nil {
+				return "", err
+			}
 		}
 		return "🤔 нагадаю " + humanDate(on), edit("🤔 <b>Може</b> → нагадаю <b>"+humanDate(on)+"</b>"+b.toCalendar(ctx, id), nil)
 	case "t":
+		if late {
+			return "Дедлайн уже минув", edit("", nil)
+		}
 		on, err := b.svc.Remind(ctx, id, "")
 		if err != nil {
 			return "", err
@@ -328,8 +387,10 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		if reason == "" {
 			return "", fmt.Errorf("невідома причина")
 		}
-		if err := b.svc.SetStatus(ctx, id, "skipped", reason); err != nil {
+		if ok, err := move("skipped", reason); err != nil {
 			return "", err
+		} else if !ok {
+			return changed, edit("", nil)
 		}
 		return "❌ пропуск", edit("❌ <b>Ні</b> — "+reason+b.fromCalendar(ctx, id), nil)
 	}

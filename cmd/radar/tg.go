@@ -146,6 +146,7 @@ func tgSync(ctx context.Context, st *store.Store) error {
 			if b.mine(u.Message) && isMenuCmd(u.Message) {
 				if err := b.menuSend(ctx); err != nil {
 					fmt.Fprintln(os.Stderr, "tg: menu:", err)
+					replies = append(replies, "⚠️ Меню не відкрилось, спробуй /menu ще раз.")
 				}
 				handled++
 			} else if b.mine(u.Message) && isLabelCmd(u.Message) {

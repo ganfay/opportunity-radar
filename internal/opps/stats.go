@@ -78,7 +78,9 @@ func (s *Service) Stats(ctx context.Context, days int) (Stats, error) {
 		{&st.SkippedByAI, `SELECT COUNT(*) FROM raw_items WHERE normalize_note IS NOT NULL AND normalize_note NOT LIKE 'auto:%' AND last_changed_at >= ?`, []any{since}},
 		{&st.Cards, `SELECT COUNT(*) FROM opportunities WHERE created_at >= ?`, []any{since}},
 		{&st.Shown, `SELECT COUNT(DISTINCT opportunity_id) FROM digest_shown WHERE shown_on >= ?`, []any{since[:10]}},
-		{&st.AppliedThisMonth, `SELECT COUNT(DISTINCT opportunity_id) FROM status_events WHERE status = 'applied' AND created_at >= ?`,
+		{&st.AppliedThisMonth, `SELECT COUNT(DISTINCT opportunity_id) FROM status_events e WHERE status = 'applied' AND created_at >= ?
+			AND NOT EXISTS (SELECT 1 FROM status_events u WHERE u.opportunity_id = e.opportunity_id AND u.id > e.id
+				AND u.status IN ('new', 'seen', 'interested', 'applying'))`, // taken back: a wrong tap is not an application
 			[]any{monthStart.UTC().Format(time.RFC3339)}},
 		{&st.Backlog, `SELECT COUNT(*) FROM raw_items WHERE ` + pendingWhere, nil},
 		{&st.ToolCalls, `SELECT COUNT(*) FROM tool_calls WHERE at >= ?`, []any{since}},

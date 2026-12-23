@@ -279,22 +279,29 @@ func cardButtons(c opps.Card, from place) [][]telegram.Button {
 		btn(mark(c.Status == "interested", "🤔 Може"), "m"),
 		btn(mark(c.Status == "skipped", "❌ Ні"), "n"),
 	}}
-	remind := btn("⏰ Нагадай", "t")
+	var row []telegram.Button
 	if c.Status == "applying" {
-		return append(kb, []telegram.Button{btn("📨 Подав", "s:applied"), remind})
+		row = append(row, btn("📨 Подав", "s:applied"))
 	}
-	return append(kb, []telegram.Button{remind})
+	if c.Status != "skipped" && (c.DaysLeft == nil || *c.DaysLeft >= 0) { // others are never sent
+		row = append(row, btn("⏰ Нагадай", "t"))
+	}
+	if len(row) > 0 {
+		kb = append(kb, row)
+	}
+	return kb
 }
 
 // cardNav: previous / next card of the list and the way back. An answer can take the card
 // out of its list; then the card that moved into its place is the next one.
-func (b *bot) cardNav(ctx context.Context, id int64, from place) (where string, kb [][]telegram.Button, err error) {
+// here is the card's place now: the list may have changed since the button was made.
+func (b *bot) cardNav(ctx context.Context, id int64, from place) (here place, where string, kb [][]telegram.Button, err error) {
 	if from.list.code == "" {
-		return "", [][]telegram.Button{{button("☰ Меню", "g:h")}}, nil
+		return from, "", [][]telegram.Button{{button("☰ Меню", "g:h")}}, nil
 	}
 	lists, err := b.lists(ctx)
 	if err != nil {
-		return "", nil, err
+		return from, "", nil, err
 	}
 	cards := lists[from.list.code]
 	pos := min(from.pos, len(cards))
@@ -315,7 +322,7 @@ func (b *bot) cardNav(ctx context.Context, id int64, from place) (where string, 
 		kb = append(kb, row)
 	}
 	back := button("⬅️ "+from.list.name, fmt.Sprintf("g:l:%s:%d", from.list.code, pos/pageSize))
-	return where, append(kb, []telegram.Button{back}), nil
+	return place{from.list, pos}, where, append(kb, []telegram.Button{back}), nil
 }
 
 // cardScreen is a card with its buttons. note = the result of the last tap; without one the
@@ -325,7 +332,7 @@ func (b *bot) cardScreen(ctx context.Context, id int64, from place, note string,
 	if err != nil {
 		return "", nil, err
 	}
-	where, nav, err := b.cardNav(ctx, id, from)
+	from, where, nav, err := b.cardNav(ctx, id, from)
 	if err != nil {
 		return "", nil, err
 	}
