@@ -235,6 +235,9 @@ func TestRejectedByLabelIsNotNew(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if top, err := s.Top(ctx, 10, 0, false); err != nil || len(top) != len(b) {
+			t.Fatalf("/top shows %d cards, the board %d (%v)", len(top), len(b), err)
+		}
 		return [2]int{len(b), len(d)}
 	}
 	label := func(v *int) {
