@@ -15,30 +15,13 @@ import (
 	"github.com/ganfay/opportunity-radar/internal/telegram"
 )
 
-// Inline buttons. Callback data: "o:ID" open card, "y:ID" так (applying),
-// "m:ID" може (interested + reminder), "n:ID" ні (ask reason), "r:ID:k" skip
-// with reason k, "t:ID" remind, "all" = /top.
+// Inline buttons. Callback data: "o:ID" open card from another message, "y:ID" так
+// (applying), "m:ID" може (interested + reminder), "n:ID" ні (ask reason), "r:ID:k" skip
+// with reason k, "t:ID" remind, "s:ID:status" the steps after "так", "all" = /top.
+// The menu adds its own (menu.go). Old messages keep their buttons: never reuse a code.
 
 var skipReasons = []struct{ key, text string }{
 	{"p", "не мій профіль"}, {"t", "нема часу"}, {"a", "вік / умови"}, {"o", "інше"},
-}
-
-func cardButtons(c opps.Card) [][]telegram.Button {
-	mark := func(on bool, s string) string {
-		if on {
-			return s + " ✓"
-		}
-		return s
-	}
-	id := c.ID
-	return [][]telegram.Button{
-		{
-			{Text: mark(c.Status == "applying" || c.Status == "applied", "✅ Так"), Data: fmt.Sprintf("y:%d", id)},
-			{Text: mark(c.Status == "interested", "🤔 Може"), Data: fmt.Sprintf("m:%d", id)},
-			{Text: mark(c.Status == "skipped", "❌ Ні"), Data: fmt.Sprintf("n:%d", id)},
-		},
-		{{Text: "⏰ Нагадай", Data: fmt.Sprintf("t:%d", id)}},
-	}
 }
 
 // cardView is one card opened from the digest; note is the result of the last tap.
@@ -192,25 +175,17 @@ func (b *bot) callback(ctx context.Context, q *telegram.CallbackQuery) {
 const workMsgKey = "tg_work_msg"
 
 // show puts text into the one "working" message instead of sending a new message for
-// every tap. The working message is reused while it is below the tapped one (so the
-// student sees it change); otherwise a new one is sent and remembered.
+// every tap. The working message is reused while it is the tapped one or below it (so
+// the student sees it change); otherwise a new one replaces it.
 func (b *bot) show(ctx context.Context, tapped int64, text string, kb [][]telegram.Button) error {
 	last, err := b.st.GetKV(ctx, workMsgKey)
 	if err != nil {
 		return err
 	}
-	if id, _ := strconv.ParseInt(last, 10, 64); id > tapped && utf8.RuneCountInString(text) <= telegram.MaxText {
-		err := b.tg.Edit(ctx, b.chatID, id, text, kb)
-		if err == nil || strings.Contains(err.Error(), "message is not modified") {
-			return nil
-		}
-		// deleted or too old to edit: send a new one
+	if id, _ := strconv.ParseInt(last, 10, 64); id >= tapped && utf8.RuneCountInString(text) <= telegram.MaxText {
+		return b.replace(ctx, id, text, kb)
 	}
-	id, err := b.tg.SendKB(ctx, b.chatID, text, kb, true)
-	if err != nil {
-		return err
-	}
-	return b.st.SetKV(ctx, workMsgKey, strconv.FormatInt(id, 10))
+	return b.sendWork(ctx, text, kb)
 }
 
 func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error) {
@@ -218,8 +193,21 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		return b.labelTap(ctx, msgID, data)
 	}
 	if data == "all" {
-		return "", b.show(ctx, msgID, tgTop(ctx, b.svc), nil)
+		return "", b.show(ctx, msgID, tgTop(ctx, b.svc), [][]telegram.Button{{button("☰ Меню", "g:h")}})
 	}
+	if data == "menu" || strings.HasPrefix(data, "g:") {
+		put := b.replace
+		if data == "menu" { // from the digest: it stays
+			data, put = "g:h", b.show
+		}
+		text, kb, err := b.screen(ctx, data)
+		if err != nil {
+			return "", err
+		}
+		return "", put(ctx, msgID, text, kb)
+	}
+	data, tag, _ := strings.Cut(data, "@")
+	from := parsePlace(tag)
 	parts := strings.Split(data, ":")
 	if len(parts) < 2 {
 		return "", fmt.Errorf("невідома кнопка")
@@ -229,14 +217,20 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		return "", fmt.Errorf("невідома кнопка")
 	}
 	edit := func(note string, kb [][]telegram.Button) error {
-		c, err := b.card(ctx, id)
+		text, kb, err := b.cardScreen(ctx, id, from, note, kb)
 		if err != nil {
 			return err
 		}
-		if kb == nil {
-			kb = cardButtons(c)
+		return b.replace(ctx, msgID, text, kb)
+	}
+	if parts[0] == "y" || parts[0] == "m" { // an old message: "так" must not undo "подав"
+		c, err := b.card(ctx, id)
+		if err != nil {
+			return "", err
 		}
-		return b.tg.Edit(ctx, b.chatID, msgID, cardView(c, note), kb)
+		if c.Status == "applied" || c.Status == "accepted" || c.Status == "rejected" {
+			return "Вже: " + statusUA[c.Status], edit("", nil)
+		}
 	}
 	switch parts[0] {
 	case "x": // 🎲 / weekly review under the digest: a label only, the card status does not change
@@ -256,16 +250,41 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 		}
 		return fmt.Sprintf("👎 #%d: модель мала рацію", id), nil
 	case "o":
-		c, err := b.card(ctx, id)
+		text, kb, err := b.cardScreen(ctx, id, place{}, "", nil)
 		if err != nil {
 			return "", err
 		}
-		return "", b.show(ctx, msgID, cardView(c, ""), cardButtons(c))
+		return "", b.show(ctx, msgID, text, kb)
+	case "c":
+		return "", edit("", nil)
+	case "s":
+		if len(parts) < 3 {
+			return "", fmt.Errorf("невідома кнопка")
+		}
+		to := parts[2]
+		notes := map[string]string{"applying": "✅ подаюсь", "applied": "📨 <b>Подав!</b>", "accepted": "🎉 <b>Прийняли!</b>", "rejected": "😔 Відмовили. Буває, далі."}
+		note, ok := notes[to]
+		if !ok {
+			return "", fmt.Errorf("невідома кнопка")
+		}
+		if c, err := b.card(ctx, id); err != nil {
+			return "", err
+		} else if c.Status != to { // a double tap must not count twice
+			if err := b.svc.SetStatus(ctx, id, to, ""); err != nil {
+				return "", err
+			}
+		}
+		if to == "applied" {
+			if s, err := b.svc.Stats(ctx, 30); err == nil {
+				note += fmt.Sprintf("\n🚀 Заявок цього місяця: <b>%d</b>", s.AppliedThisMonth)
+			}
+		}
+		return statusUA[to], edit(note, nil)
 	case "y":
 		if err := b.svc.SetStatus(ctx, id, "applying", ""); err != nil {
 			return "", err
 		}
-		return "✅ подаюсь", edit("✅ <b>Так</b> → подаюсь. Подав? Напиши <code>#"+parts[1]+" подав</code>"+b.toCalendar(ctx, id), nil)
+		return "✅ подаюсь", edit("✅ <b>Так</b> → подаюсь. Коли подаси, натисни «📨 Подав»."+b.toCalendar(ctx, id), nil)
 	case "m":
 		if err := b.svc.SetStatus(ctx, id, "interested", ""); err != nil {
 			return "", err
@@ -284,14 +303,15 @@ func (b *bot) tap(ctx context.Context, msgID int64, data string) (string, error)
 	case "n":
 		var row1, row2 []telegram.Button
 		for i, r := range skipReasons {
-			btn := telegram.Button{Text: r.text, Data: fmt.Sprintf("r:%d:%s", id, r.key)}
+			btn := telegram.Button{Text: r.text, Data: fmt.Sprintf("r:%d:%s", id, r.key) + from.tag()}
 			if i < 2 {
 				row1 = append(row1, btn)
 			} else {
 				row2 = append(row2, btn)
 			}
 		}
-		return "", edit("❌ <b>Ні</b> — чому? (1 тап, це навчає радар)", [][]telegram.Button{row1, row2})
+		return "", edit("❌ <b>Ні</b> — чому? (1 тап, це навчає радар)", [][]telegram.Button{row1, row2,
+			{button("↩️ Скасувати", fmt.Sprintf("c:%d", id)+from.tag())}})
 	case "r":
 		if len(parts) < 3 {
 			return "", fmt.Errorf("невідома кнопка")
@@ -322,10 +342,10 @@ func tgCard(ctx context.Context, st *store.Store, id int64) error {
 	if err != nil {
 		return err
 	}
-	c, err := b.card(ctx, id)
+	text, kb, err := b.cardScreen(ctx, id, place{}, "", nil)
 	if err != nil {
 		return err
 	}
-	_, err = b.tg.SendKB(ctx, b.chatID, cardView(c, ""), cardButtons(c), false)
+	_, err = b.tg.SendKB(ctx, b.chatID, text, kb, false)
 	return err
 }

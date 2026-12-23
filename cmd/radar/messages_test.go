@@ -276,6 +276,12 @@ func TestOneWorkingMessage(t *testing.T) {
 				fmt.Fprint(rw, `{"ok":false,"description":"Bad Request: message to edit not found"}`)
 				return
 			}
+		} else if method == "deleteMessage" {
+			calls = append(calls, fmt.Sprint("delete ", p.ID))
+			if editFails {
+				fmt.Fprint(rw, `{"ok":false,"description":"Bad Request: message to delete not found"}`)
+				return
+			}
 		} else {
 			next++
 			calls = append(calls, fmt.Sprint("send ", next))
@@ -295,10 +301,11 @@ func TestOneWorkingMessage(t *testing.T) {
 	tap(50, "strong")  // digest 50: sends 101
 	tap(50, "grant")   // edits 101
 	tap(50, "summer")  // edits 101
-	tap(200, "strong") // a newer digest below the working message: send a new one
+	tap(101, "grant")  // inside the working message: edits 101
+	tap(200, "strong") // a newer digest below the working message: a new one replaces it
 	editFails = true
 	tap(50, "grant") // the student deleted it: send again
-	want := "send 101, edit 101, edit 101, send 102, edit 102, send 103"
+	want := "send 101, edit 101, edit 101, edit 101, send 102, delete 101, edit 102, send 103, delete 102"
 	if got := strings.Join(calls, ", "); got != want {
 		t.Fatalf("calls: %s\nwant:  %s", got, want)
 	}

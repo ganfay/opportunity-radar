@@ -39,6 +39,7 @@ const tgHelp = `<b>Як відповідати</b> (кожен рядок окр
 #22 це онлайн?  <i>(будь-який текст про картку — відгук)</i>
 Просто текст без #id — загальний відгук, ШІ врахує його в наступних оцінках.
 
+/menu — меню: нове, мої, дедлайни
 /label — розмітка для ML: 👍 / 👎 по одній картці (навчає радар)
 /ml — якість моделі: recall, precision, accuracy і як вони змінюються
 /top — найкращі відкриті картки
@@ -77,6 +78,9 @@ func newBot(st *store.Store) (*bot, error) {
 		return nil, err
 	}
 	b := &bot{st: st, svc: svc, tg: telegram.New(tok), chatID: chatID}
+	if u := os.Getenv("RADAR_TG_API"); u != "" { // a local Bot API server, or a fake one for tests
+		b.tg.BaseURL = strings.TrimRight(u, "/")
+	}
 	if g, err := google.New(filepath.Dir(secrets.DefaultPath())); err == nil && g.LoggedIn() {
 		b.gcal = g
 	}
@@ -139,7 +143,12 @@ func tgSync(ctx context.Context, st *store.Store) error {
 			handled++
 		}
 		if u.Message != nil && u.Message.Text != "" {
-			if b.mine(u.Message) && isLabelCmd(u.Message) {
+			if b.mine(u.Message) && isMenuCmd(u.Message) {
+				if err := b.menuSend(ctx); err != nil {
+					fmt.Fprintln(os.Stderr, "tg: menu:", err)
+				}
+				handled++
+			} else if b.mine(u.Message) && isLabelCmd(u.Message) {
 				if err := b.labelSend(ctx); err != nil {
 					fmt.Fprintln(os.Stderr, "tg: label:", err)
 				}
@@ -179,6 +188,9 @@ func tgServe(ctx context.Context, st *store.Store) error {
 	if err != nil {
 		return err
 	}
+	if err := b.tg.SetCommands(ctx, menuCommands); err != nil { // the "/" list; the bot works without it
+		fmt.Fprintln(os.Stderr, "tg: commands:", err)
+	}
 	fmt.Println("tg serve: listening")
 	backoff := 5 * time.Second
 	var lastReminders time.Time
@@ -207,9 +219,13 @@ func tgServe(ctx context.Context, st *store.Store) error {
 		for _, u := range ups {
 			if u.Callback != nil {
 				b.callback(ctx, u.Callback)
-			} else if b.mine(u.Message) && isLabelCmd(u.Message) {
-				if err := b.labelSend(ctx); err != nil {
-					fmt.Fprintln(os.Stderr, "tg: label:", err)
+			} else if b.mine(u.Message) && (isLabelCmd(u.Message) || isMenuCmd(u.Message)) {
+				send := b.menuSend
+				if isLabelCmd(u.Message) {
+					send = b.labelSend
+				}
+				if err := send(ctx); err != nil {
+					fmt.Fprintln(os.Stderr, "tg:", err)
 					_ = b.tg.Send(ctx, b.chatID, "⚠️ "+html.EscapeString(shortErr(err)), u.Message.MessageID, true)
 				}
 			} else if text, _, ok := b.reply(ctx, u.Message, false); ok {
@@ -239,8 +255,15 @@ func (b *bot) sendReminders(ctx context.Context) error {
 	}
 	var sb strings.Builder
 	sb.WriteString("⏰ <b>Нагадування</b>\n")
-	for _, d := range due {
+	var kb [][]telegram.Button // a tap opens the card in the working message
+	for i, d := range due {
 		c := d.Card
+		if i < digestMaxButtons {
+			if i%4 == 0 {
+				kb = append(kb, nil)
+			}
+			kb[len(kb)-1] = append(kb[len(kb)-1], button(fmt.Sprintf("#%d", c.ID), fmt.Sprintf("o:%d", c.ID)))
+		}
 		sb.WriteString("\n" + cardLine(c))
 		if c.DaysLeft != nil {
 			switch left := *c.DaysLeft; {
@@ -252,7 +275,7 @@ func (b *bot) sendReminders(ctx context.Context) error {
 		}
 		fmt.Fprintf(&sb, "\n<code>#%d подав</code> · <code>#%d нагадай завтра</code> · <code>#%d пропуск: …</code>\n", c.ID, c.ID, c.ID)
 	}
-	if err := b.tg.Send(ctx, b.chatID, strings.TrimSpace(sb.String()), 0, false); err != nil {
+	if _, err := b.tg.SendKB(ctx, b.chatID, strings.TrimSpace(sb.String()), kb, false); err != nil {
 		return err
 	}
 	for _, d := range due {
@@ -273,7 +296,7 @@ func handleMessage(ctx context.Context, svc *opps.Service, p telegram.Parsed) (s
 		return tgStats(ctx, svc), false
 	case "/ml":
 		return tgML(ctx, svc), false
-	case "/start", "/help":
+	case "/help":
 		return tgHelp, false
 	case "":
 	default:

@@ -163,7 +163,7 @@ one private file. See [`.env.example`](.env.example). A real environment variabl
 ./radar tg mlchart                        # send the model chart now (also every Monday morning)
 ```
 
-Bot: `/label`, `/ml`, `/top`, `/stats`, and replies like `#22 цікаво`, `#7 пропуск: причина`,
+Bot: `/menu` (new cards, mine, deadlines; everything in one message that changes as you tap), `/label`, `/ml`, `/top`, `/stats`, and replies like `#22 цікаво`, `#7 пропуск: причина`,
 `#29 нагадай 10.12`, `#9 подав`.
 
 ## Layout

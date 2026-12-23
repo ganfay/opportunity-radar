@@ -242,7 +242,7 @@ func buildDigest(ctx context.Context, svc *opps.Service, now time.Time, evening 
 			d.KB, row = append(d.KB, row), nil
 		}
 	}
-	row = append(row, telegram.Button{Text: "📋 Усі", Data: "all"})
+	row = append(row, button("☰ Меню", "menu"))
 	d.KB = append(d.KB, row)
 	check := func(cs []opps.Card, tag string) { // tag: "" = 🎲 (random), ":r" = weekly review (closest calls)
 		for _, c := range cs {
