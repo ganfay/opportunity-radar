@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -16,6 +17,30 @@ func (s *Service) Board(ctx context.Context) ([]Card, error) {
 		AND (COALESCE(st.status, 'new') NOT IN ('new', 'seen') OR o.deadline IS NULL OR o.deadline >= ?)
 		ORDER BY CASE WHEN COALESCE(st.status, 'new') IN ('new', 'seen') THEN COALESCE(ms.p, o.fit_score / 100.0) END DESC,
 			o.deadline IS NULL, o.deadline, o.id DESC`, s.today()))
+}
+
+// Search returns cards of any status (skipped too) that contain every word of the query in
+// the title, organisation, summary or requirements. Newest first, at most limit.
+// The match is done here, not with LIKE: SQLite ignores letter case only for Latin.
+func (s *Service) Search(ctx context.Context, query string, limit int) ([]Card, error) {
+	words := strings.Fields(strings.ToLower(query))
+	if len(words) == 0 {
+		return nil, nil
+	}
+	all, err := s.cards(ctx, `ORDER BY o.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	var out []Card
+	for _, c := range all {
+		text := strings.ToLower(strings.Join([]string{c.Title, c.Org, c.Summary, c.Requirements}, "\n"))
+		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+			if out = append(out, c); len(out) == limit {
+				break
+			}
+		}
+	}
+	return s.withPictures(ctx)(out, nil)
 }
 
 // Deadlines returns undecided and in-progress cards with a deadline in the next `days`

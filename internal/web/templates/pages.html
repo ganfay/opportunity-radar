@@ -12,7 +12,7 @@
 
 {{define "tile"}}{{$c := .Card}}<article class="tile" data-id="{{$c.ID}}">
 {{template "cover" $c}}
-<h3><a href="/cards/{{$c.ID}}">{{$c.Title}}</a></h3>
+<h3><a href="{{.Origin.Card $c.ID}}">{{$c.Title}}</a></h3>
 <p class="meta"><span>{{typeName $c.Type}}</span>{{template "due" $c}}</p>
 <div class="actions">
 <form method="post" action="/cards/{{$c.ID}}/status">
@@ -27,17 +27,17 @@
 <body>
 {{template "top" .}}
 <main>
-{{$page := .Page}}{{if .Best}}<div class="grid">{{range .Best}}{{template "tile" (card . $page)}}{{end}}</div>
+{{$v := .}}{{if .Best}}<div class="grid">{{range .Best}}{{template "tile" (in . $v)}}{{end}}</div>
 {{else}}<p class="empty">Нових сильних карток нема. Радар перевіряє джерела щогодини.</p>{{end}}
 {{if .Rest}}<details class="rest"><summary>Ще {{len .Rest}}: слабший збіг</summary>
-<div class="grid">{{range .Rest}}{{template "tile" (card . $page)}}{{end}}</div></details>{{end}}
+<div class="grid">{{range .Rest}}{{template "tile" (in . $v)}}{{end}}</div></details>{{end}}
 </main>
 {{template "foot"}}
 </body></html>{{end}}
 
 {{define "mini"}}<article class="mini" data-id="{{.ID}}">
 {{template "cover" .}}
-<h3><a href="/cards/{{.ID}}">{{.Title}}</a></h3>
+<h3><a href="/cards/{{.ID}}?from=mine">{{.Title}}</a></h3>
 {{if open .Status}}<p class="meta">{{template "due" .}}</p>{{end}}
 <form method="post" action="/cards/{{.ID}}/status" class="moves" hidden>
 <input type="hidden" name="from" value="{{.Status}}"><input type="hidden" name="page" value="mine">
@@ -61,13 +61,9 @@
 <body>
 {{template "top" .}}
 <main class="timeline">
-{{range .Days}}<section>
+{{$v := .}}{{range .Days}}<section>
 <h2{{if urgent .Left}} class="urgent"{{end}}><b>{{dayNumber .Date}}</b> <span>{{monthName .Date}}, {{weekday .Date}}</span></h2>
-<div>{{range .Cards}}<article class="row" data-id="{{.ID}}">
-{{template "cover" .}}
-<div><h3><a href="/cards/{{.ID}}">{{.Title}}</a></h3>
-<p class="meta"><span>{{typeName .Type}}</span><span>{{status .Status}}</span></p></div>
-</article>{{end}}</div></section>
+<div>{{range .Cards}}{{template "row" (in . $v)}}{{end}}</div></section>
 {{else}}<p class="empty">Найближчі {{.Period}} днів без дедлайнів.</p>
 {{end}}</main>
 {{template "foot"}}
@@ -76,7 +72,13 @@
 {{define "card"}}{{$c := .Card}}{{template "head" $c.Title}}
 <body>
 {{template "top" .}}
-<main class="full" data-id="{{$c.ID}}">
+<main class="full">
+<div class="bar"><a class="back" href="{{.Origin.Path}}"><svg aria-hidden="true"><use href="/static/icons.svg#left"/></svg>{{.Origin.Title}}</a>
+{{if .Pos}}<nav aria-label="Картки списку">
+{{if .Prev}}<a class="prev" href="{{.Origin.Card .Prev}}" aria-label="Попередня картка"><svg aria-hidden="true"><use href="/static/icons.svg#left"/></svg></a>{{else}}<span class="off"><svg aria-hidden="true"><use href="/static/icons.svg#left"/></svg></span>{{end}}
+<span>{{.Pos}} з {{.Total}}</span>
+{{if .Next}}<a class="next" href="{{.Origin.Card .Next}}" aria-label="Наступна картка"><svg aria-hidden="true"><use href="/static/icons.svg#right"/></svg></a>{{else}}<span class="off"><svg aria-hidden="true"><use href="/static/icons.svg#right"/></svg></span>{{end}}
+</nav>{{end}}</div>
 <div class="picture">{{if $c.ImageID}}<img src="/images/{{$c.ImageID}}" alt="Картинка з посту">{{else}}{{template "cover" $c}}{{end}}</div>
 <div class="info">
 <p class="meta"><span>{{typeName $c.Type}}</span>{{template "due" $c}}</p>
@@ -84,10 +86,10 @@
 {{with $c.Org}}<p class="org">{{.}}</p>{{end}}
 {{if $c.Link}}<a class="button primary" href="{{$c.Link}}" target="_blank" rel="noopener noreferrer">Відкрити сторінку</a>{{end}}
 <form method="post" action="/cards/{{$c.ID}}/status" class="steps" aria-label="Статус">
-<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="card">
+<input type="hidden" name="from" value="{{$c.Status}}"><input type="hidden" name="page" value="card">{{template "list" .Origin}}
 {{$now := .Step}}{{range .Steps}}<button name="status" value="{{.Status}}"{{if eq .Status $now}} disabled aria-current="step"{{end}}>{{.Label}}</button>{{end}}
 </form>
-{{if ne $c.Status "skipped"}}<details class="no"><summary>Не підходить</summary>{{template "skip" (card $c "card")}}</details>{{else}}<p class="meta">Ти позначив: не підходить.</p>{{end}}
+{{if ne $c.Status "skipped"}}<details class="no"><summary>Не підходить</summary>{{template "skip" (card $c .Origin)}}</details>{{else}}<p class="meta">Відхилено. Щоб повернути, вибери статус вище.</p>{{end}}
 </div>
 <div class="text">
 {{with $c.Summary}}<p>{{.}}</p>{{end}}
@@ -103,5 +105,16 @@
 </dl>
 </div>
 </main>
+{{template "foot"}}
+</body></html>{{end}}
+
+{{define "search"}}{{template "head" "Пошук"}}
+<body>
+{{template "top" .}}
+<main class="results">
+<form action="/search" role="search"><input type="search" name="q" value="{{.Query}}" maxlength="100" placeholder="Назва, організація або слово з опису" aria-label="Пошук" {{if not .Query}}autofocus{{end}}><button class="primary">Знайти</button></form>
+{{$v := .}}{{range .Found}}{{template "row" (in . $v)}}
+{{else}}<p class="empty">{{if .Query}}Нічого не знайдено. Спробуй коротше слово.{{else}}Шукає по всіх картках, також відхилених і минулих.{{end}}</p>
+{{end}}</main>
 {{template "foot"}}
 </body></html>{{end}}

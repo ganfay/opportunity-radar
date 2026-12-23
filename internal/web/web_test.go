@@ -387,3 +387,64 @@ func TestDue(t *testing.T) {
 		t.Error(days(21), days(111), days(22))
 	}
 }
+
+func TestGoingThroughNewCards(t *testing.T) {
+	s := newSite(t)
+	var id [3]string // the page shows the newest first
+	for i := range id {
+		id[2-i] = strconv.FormatInt(s.card("Card "+strconv.Itoa(2-i), ""), 10)
+	}
+	c := s.login()
+	get := func(path string) string { return body(s.do("GET", path, nil, c)) }
+	if !strings.Contains(get("/"), `href="/cards/`+id[0]+`?from=new"`) {
+		t.Fatal("the list does not say where the card was opened from")
+	}
+	b := get("/cards/" + id[1] + "?from=new")
+	for _, want := range []string{`class="back" href="/"`, "2 з 3", `class="prev" href="/cards/` + id[0] + `?from=new"`, `class="next" href="/cards/` + id[2] + `?from=new"`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("no %s", want)
+		}
+	}
+	answer := func(card, from, to, list string) string {
+		return s.do("POST", "/cards/"+card+"/status", url.Values{"from": {from}, "status": {to}, "page": {"card"}, "list": {list}, "q": {"a b"}}, c).Header.Get("Location")
+	}
+	if got, want := answer(id[1], "new", "interested", "new"), "/cards/"+id[2]+"?from=new&moved="+id[1]+"&was=new"; got != want {
+		t.Fatalf("after an answer: %s, want %s", got, want)
+	}
+	if !strings.Contains(get("/cards/"+id[2]+"?from=new&moved="+id[1]+"&was=new"), "«Card 1»: Цікаво.") {
+		t.Error("the next card does not show what happened to the previous one")
+	}
+	if got, want := answer(id[1], "interested", "new", "new"), "/cards/"+id[1]+"?from=new&moved="+id[1]+"&was=interested"; got != want {
+		t.Fatalf("undo: %s, want %s", got, want)
+	}
+	if got, want := answer(id[2], "new", "applying", "new"), "/?moved="+id[2]+"&was=new"; got != want {
+		t.Fatalf("after the last card: %s, want %s", got, want)
+	}
+	if got, want := answer(id[2], "applying", "applied", "search"), "/cards/"+id[2]+"?from=search&moved="+id[2]+"&q=a+b&was=applying"; got != want {
+		t.Fatalf("from search: %s, want %s", got, want)
+	}
+	for _, q := range []string{"", "?from=https://evil.example", "?from=mine"} { // unknown list = where the card lives
+		if b := get("/cards/" + id[2] + q); !strings.Contains(b, `class="back" href="/mine"`) {
+			t.Errorf("%q: no way back", q)
+		}
+	}
+}
+
+func TestSearchPage(t *testing.T) {
+	s := newSite(t)
+	s.card("Стажування у Банку", "")
+	gone := s.card("Грант для молоді", "")
+	if err := s.svc.SetStatus(context.Background(), gone, "skipped", "інше"); err != nil {
+		t.Fatal(err)
+	}
+	c := s.login()
+	get := func(q string) string { return body(s.do("GET", "/search?"+url.Values{"q": {q}}.Encode(), nil, c)) }
+	if b := get("ГРАНТ молоді"); !strings.Contains(b, "Грант для молоді") || strings.Contains(b, "Банку") || !strings.Contains(b, "Не підходить") {
+		t.Error("search must ignore letter case and find skipped cards")
+	}
+	for _, q := range []string{"", "   ", "немає такого", `"><script>`, strings.Repeat("ї", 300), "%", "\xff"} {
+		if b := get(q); strings.Contains(b, "<article") || strings.Contains(b, `"><script>`) {
+			t.Errorf("%.20q: unexpected result", q)
+		}
+	}
+}

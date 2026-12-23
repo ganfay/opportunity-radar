@@ -80,7 +80,8 @@ func newServer(c Config) (*server, error) {
 		"dayNumber": dayNumber, "monthName": monthName, "weekday": weekday,
 		"typeName": func(t string) string { return typeNames[t] }, "formatName": func(f string) string { return formatNames[f] },
 		"moves": movesFor, "status": statusLabel,
-		"card": func(c opps.Card, page string) cardMenu { return cardMenu{c, page} },
+		"card": func(c opps.Card, o origin) cardMenu { return cardMenu{c, "card", o} },
+		"in":   func(c opps.Card, v pageView) cardMenu { return cardMenu{c, v.Page, origin{v.Page, v.Query}} },
 	}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -105,6 +106,7 @@ func (s *server) handler() (http.Handler, error) {
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.Handle("GET /{$}", s.private(s.newCards))
 	mux.Handle("GET /mine", s.private(s.mine))
+	mux.Handle("GET /search", s.private(s.search))
 	mux.Handle("GET /cards/{id}", s.private(s.card))
 	mux.Handle("GET /images/{id}", s.private(s.image))
 	mux.Handle("GET /deadlines", s.private(s.deadlines))
@@ -276,10 +278,35 @@ func movesFor(c opps.Card) []move {
 	})
 }
 
-// cardMenu is the "change status" menu of one card.
+// origin is the list a card was opened from: "back", "previous" and "next" follow it.
+type origin struct{ From, Query string }
+
+func (o origin) values() url.Values {
+	v := url.Values{"from": {o.From}}
+	if o.From == "search" {
+		v.Set("q", o.Query)
+	}
+	return v
+}
+
+// Path of the list itself.
+func (o origin) Path() string {
+	if o.From == "search" {
+		return "/search?" + url.Values{"q": {o.Query}}.Encode()
+	}
+	return paths[o.From]
+}
+
+func (o origin) Title() string { return listTitles[o.From] }
+
+// Card is the address of a card opened from this list.
+func (o origin) Card(id int64) string { return fmt.Sprintf("/cards/%d?%s", id, o.values().Encode()) }
+
+// cardMenu is one card with the place its forms return to.
 type cardMenu struct {
-	Card opps.Card
-	Page string
+	Card   opps.Card
+	Page   string
+	Origin origin
 }
 
 func statusLabel(status string) string {
@@ -301,13 +328,20 @@ type pageView struct {
 	Columns    []column    // mine
 	Days       []deadlineDay
 	Period     int
-	Card       opps.Card // card
+	Query      string      // search
+	Found      []opps.Card // search
+	Card       opps.Card   // card
 	Step       string
 	Steps      []move
+	Origin     origin
+	Prev, Next int64 // neighbours in the list, 0 = none
+	Pos, Total int   // place in the list, 0 = not there any more
 }
 
 // paths of the pages by the name forms send; {id} pages are built in setStatus.
-var paths = map[string]string{"new": "/", "mine": "/mine", "deadlines": "/deadlines"}
+var paths = map[string]string{"new": "/", "mine": "/mine", "deadlines": "/deadlines", "search": "/search"}
+
+var listTitles = map[string]string{"new": "Нове", "mine": "Мої", "deadlines": "Дедлайни", "search": "Пошук"}
 
 // notice is the line about the last action. Undo is set when it can be taken back.
 type notice struct {
@@ -322,32 +356,32 @@ type deadlineDay struct {
 	Cards []opps.Card
 }
 
-// newCards: strong cards at once, the weak ones folded (the same rule as in the digest).
-func (s *server) newCards(w http.ResponseWriter, r *http.Request) {
-	cards, err := s.svc.Board(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	v := pageView{Page: "new", Notice: s.notice(r)}
+// newLists: strong cards and the weak ones (the same rule as in the digest).
+func (s *server) newLists(ctx context.Context) (best, rest []opps.Card, err error) {
+	cards, err := s.svc.Board(ctx)
 	for _, c := range cards {
 		switch {
 		case c.Status != "new" && c.Status != "seen":
 		case c.Strong():
-			v.Best = append(v.Best, c)
+			best = append(best, c)
 		default:
-			v.Rest = append(v.Rest, c)
+			rest = append(rest, c)
 		}
 	}
-	s.render(w, http.StatusOK, "new", v)
+	return best, rest, err
 }
 
-func (s *server) mine(w http.ResponseWriter, r *http.Request) {
-	cards, err := s.svc.Board(r.Context())
+func (s *server) newCards(w http.ResponseWriter, r *http.Request) {
+	best, rest, err := s.newLists(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
+	s.render(w, http.StatusOK, "new", pageView{Page: "new", Notice: s.notice(r), Best: best, Rest: rest})
+}
+
+func (s *server) mineColumns(ctx context.Context) ([]column, error) {
+	cards, err := s.svc.Board(ctx)
 	cols := columns()
 	for _, c := range cards {
 		for i := range cols {
@@ -358,7 +392,60 @@ func (s *server) mine(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	return cols, err
+}
+
+func (s *server) mine(w http.ResponseWriter, r *http.Request) {
+	cols, err := s.mineColumns(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	s.render(w, http.StatusOK, "mine", pageView{Page: "mine", Notice: s.notice(r), Columns: cols})
+}
+
+const maxFound = 60
+
+func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) > 200 {
+		q = strings.ToValidUTF8(q[:200], "")
+	}
+	found, err := s.svc.Search(r.Context(), q, maxFound)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.render(w, http.StatusOK, "search", pageView{Page: "search", Query: q, Found: found})
+}
+
+// ids of the cards of a list, in the order the page shows them.
+func (s *server) ids(ctx context.Context, o origin) ([]int64, error) {
+	var cards []opps.Card
+	var err error
+	switch o.From {
+	case "new":
+		var rest []opps.Card
+		cards, rest, err = s.newLists(ctx)
+		cards = append(cards, rest...)
+	case "mine":
+		var cols []column
+		cols, err = s.mineColumns(ctx)
+		for _, c := range cols {
+			for _, z := range c.Zones {
+				cards = append(cards, z.Cards...)
+			}
+		}
+	case "deadlines":
+		cards, err = s.svc.Deadlines(ctx, deadlineDays)
+	case "search":
+		cards, err = s.svc.Search(ctx, o.Query, maxFound)
+	}
+	ids := make([]int64, len(cards))
+	for i, c := range cards {
+		ids[i] = c.ID
+	}
+	return ids, err
 }
 
 func (s *server) card(w http.ResponseWriter, r *http.Request) {
@@ -377,6 +464,18 @@ func (s *server) card(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := cards[0]
+	o := origin{r.URL.Query().Get("from"), r.URL.Query().Get("q")}
+	if paths[o.From] == "" { // a direct link: the list where the card lives
+		o = origin{From: "mine"}
+		if c.Status == "new" || c.Status == "seen" {
+			o.From = "new"
+		}
+	}
+	list, err := s.ids(r.Context(), o)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	step := c.Status
 	if step == "seen" {
 		step = "new"
@@ -384,7 +483,17 @@ func (s *server) card(w http.ResponseWriter, r *http.Request) {
 	steps := slices.DeleteFunc(slices.Clone(allMoves), func(m move) bool { // the current one stays, marked
 		return m.Status != step && !slices.Contains(movesFor(c), m)
 	})
-	s.render(w, http.StatusOK, "card", pageView{Page: "card", Notice: s.notice(r), Card: c, Step: step, Steps: steps})
+	v := pageView{Page: "card", Notice: s.notice(r), Card: c, Step: step, Steps: steps, Origin: o, Total: len(list)}
+	if i := slices.Index(list, id); i >= 0 {
+		v.Pos = i + 1
+		if i > 0 {
+			v.Prev = list[i-1]
+		}
+		if i+1 < len(list) {
+			v.Next = list[i+1]
+		}
+	}
+	s.render(w, http.StatusOK, "card", v)
 }
 
 func (s *server) image(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +538,11 @@ func (s *server) deadlines(w http.ResponseWriter, r *http.Request) {
 // The result travels in the query: ?moved=ID&was=STATUS, ?changed=ID or ?error=CODE.
 func (s *server) setStatus(w http.ResponseWriter, r *http.Request) {
 	path := "/"
+	keep := url.Values{} // the list the card was opened from
 	back := func(q url.Values) {
+		for k, v := range keep {
+			q[k] = v
+		}
 		http.Redirect(w, r, path+"?"+q.Encode(), http.StatusSeeOther)
 	}
 	if err := r.ParseForm(); err != nil {
@@ -444,10 +557,28 @@ func (s *server) setStatus(w http.ResponseWriter, r *http.Request) {
 		back(url.Values{"error": {"bad"}})
 		return
 	}
+	from, to, reason := r.PostFormValue("from"), r.PostFormValue("status"), r.PostFormValue("reason")
+	next := path
 	if r.PostFormValue("page") == "card" {
 		path = fmt.Sprintf("/cards/%d", id)
+		next = path
+		if o := (origin{r.PostFormValue("list"), r.PostFormValue("q")}); paths[o.From] != "" {
+			keep = o.values()
+			// Going through new cards: an answer opens the next one.
+			if o.From == "new" && (from == "new" || from == "seen") && to != "new" && to != "seen" {
+				list, err := s.ids(r.Context(), o)
+				if err != nil {
+					s.fail(w, err)
+					return
+				}
+				if i := slices.Index(list, id); i >= 0 && i+1 < len(list) {
+					next = fmt.Sprintf("/cards/%d", list[i+1])
+				} else if i >= 0 {
+					next = "/"
+				}
+			}
+		}
 	}
-	from, to, reason := r.PostFormValue("from"), r.PostFormValue("status"), r.PostFormValue("reason")
 	if to == "skipped" && strings.TrimSpace(reason) == "" {
 		back(url.Values{"error": {"reason"}})
 		return
@@ -463,6 +594,9 @@ func (s *server) setStatus(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, err)
 	default:
+		if path = next; path == "/" {
+			keep = nil
+		}
 		back(url.Values{"moved": {card}, "was": {from}})
 	}
 }
