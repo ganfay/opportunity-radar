@@ -1,0 +1,25 @@
+{
+	email {$ACME_EMAIL}
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+}
+
+{$RADAR_DOMAIN} {
+	import common
+	reverse_proxy radar-web:8090
+}
+
+# The SplitCore page calls its API on the same address (/api/), so one domain is enough.
+{$SPLIT_DOMAIN} {
+	import common
+	header X-Frame-Options "DENY"
+	header Referrer-Policy "strict-origin-when-cross-origin"
+	reverse_proxy splitcore-frontend:80
+}

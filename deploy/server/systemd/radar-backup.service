@@ -1,0 +1,6 @@
+[Unit]
+Description=nightly backup of the databases (radar, SplitCore)
+
+[Service]
+Type=oneshot
+ExecStart=@DIR@/backup.sh

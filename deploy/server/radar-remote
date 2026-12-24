@@ -1,0 +1,41 @@
+#!/bin/sh
+# Laptop side: the same commands as ./radar, but they run on the server (one database, one bot).
+#   radar-remote mcp | collect all | digest send [--note-file F] | top | runs | stats | backup FOLDER
+# Needs a Host "radar-server" in ~/.ssh/config with the automation key (see DEPLOY.md).
+# Exit codes are the server's: 2 = source alert. 255 = no connection.
+host="${RADAR_SSH_HOST:-radar-server}"
+run() { ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$host" "$1"; }
+case "$1 $2" in
+"mcp ") run mcp ;;
+"digest send")
+	note=/dev/null
+	case "$3" in
+	"") ;;
+	--note-file | -note-file) [ -f "$4" ] && note="$4" ;;
+	*) echo "radar-remote: unknown option $3" >&2; exit 1 ;;
+	esac
+	err=$(mktemp) || exit 1
+	trap 'rm -f "$err"' EXIT
+	run "digest send" < "$note" 2> "$err"
+	code=$?
+	cat "$err" >&2
+	if [ "$note" != /dev/null ] && grep -qx 'radar-gate: note delivered' "$err"; then rm -f "$note"; fi
+	exit $code
+	;;
+"backup "?*)
+	umask 077
+	[ -d "$2" ] || { echo "radar-remote: no folder $2" >&2; exit 1; }
+	# the old copy stays until the new one is complete
+	part="$2/.radar.part"
+	if run backup < /dev/null > "$part" && gzip -t "$part"; then
+		mv "$part" "$2/radar-$(date +%F).db.gz" && echo "saved $2/radar-$(date +%F).db.gz"
+	else
+		rm -f "$part"; echo "radar-remote: backup failed" >&2; exit 1
+	fi
+	;;
+"collect all" | "top " | "runs " | "stats ") run "${1}${2:+ $2}" < /dev/null ;;
+*)
+	echo "radar-remote: only mcp, collect all, digest send, top, runs, stats, backup" >&2
+	exit 1
+	;;
+esac

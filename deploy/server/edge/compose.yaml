@@ -1,0 +1,28 @@
+# One Caddy for the whole server: HTTPS for every project. It makes one network per project,
+# so projects reach Caddy but not each other. Start it before the projects.
+name: edge
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    container_name: edge-caddy
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?}
+      RADAR_DOMAIN: ${RADAR_DOMAIN:-http://radar.localhost}
+      SPLIT_DOMAIN: ${SPLIT_DOMAIN:-http://split.localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge-radar, edge-split]
+    mem_limit: 128m
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+networks:
+  edge-radar:
+    name: edge-radar
+  edge-split:
+    name: edge-split
+volumes:
+  caddy_data:
+  caddy_config:

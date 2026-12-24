@@ -1,0 +1,49 @@
+# opportunity-radar on a server. Settings: .env next to this file (see .env.example).
+name: radar
+
+x-radar: &radar
+  image: opportunity-radar:local
+  user: "${RADAR_UID:?set it in .env: id -u}:${RADAR_GID:?set it in .env: id -g}"
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:mode=1777,size=64m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - ${RADAR_HOME:?set it in .env}/config:/home/radar/.config/opportunity-radar:ro
+    - ${RADAR_HOME:?set it in .env}/data:/home/radar/.local/share/opportunity-radar
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+
+services:
+  # Telegram bot. The laptop also runs "collect", "mcp" and "digest send" inside it (ssh-gate.sh).
+  radar-tg:
+    <<: *radar
+    build: ../..
+    container_name: radar-tg
+    command: ["tg", "serve"]
+    mem_limit: 500m
+
+  # The board. No published port, and only Caddy shares its network: X-Forwarded-For can be trusted.
+  # Its own config folder with WEB_PASSWORD_HASH only: the part on the internet holds no tokens.
+  radar-web:
+    <<: *radar
+    container_name: radar-web
+    command: ["web", "-addr", "0.0.0.0:8090", "-trust-proxy"]
+    mem_limit: 200m
+    networks: [edge-radar]
+    volumes:
+      - ${RADAR_HOME:?set it in .env}/web:/home/radar/.config/opportunity-radar:ro
+      - ${RADAR_HOME:?set it in .env}/data:/home/radar/.local/share/opportunity-radar
+
+  # Nightly retrain, started by radar-ml.timer: docker compose run --rm radar-ml
+  radar-ml:
+    <<: *radar
+    profiles: [job]
+    restart: "no"
+    command: ["ml", "train"]
+    mem_limit: 600m
+
+networks:
+  edge-radar:
+    external: true # made by edge/compose.yaml

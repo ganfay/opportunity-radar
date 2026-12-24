@@ -1,0 +1,7 @@
+[Unit]
+Description=opportunity-radar: retrain the ML model on all labels, score cards
+
+[Service]
+Type=oneshot
+WorkingDirectory=@DIR@
+ExecStart=/usr/bin/docker compose run --rm -T radar-ml

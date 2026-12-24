@@ -1,0 +1,11 @@
+# only what the image needs: local data, secrets and notes can never get in
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!ml/*.py
+!ml/pyproject.toml
+!ml/uv.lock
+**/*_test.go
+**/__pycache__
