@@ -1,0 +1,12 @@
+{
+  "agentMode": "",
+  "toolPermission": "request-review",
+  "trustedWorkspaces": ["/work"],
+  "permissions": {
+    "allow": [
+      "mcp(opportunity-radar/*)",
+      "read_file(/home/agy/.gemini/antigravity-cli/mcp/opportunity-radar)"
+    ],
+    "deny": ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
+  }
+}

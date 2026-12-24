@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "opportunity-radar": { "command": "/usr/local/bin/radar", "args": ["mcp"] }
+  }
+}

@@ -44,6 +44,23 @@ services:
     command: ["ml", "train"]
     mem_limit: 600m
 
+  # The hourly AI step, started by ai/run.py. Sees the cards and the goals, not the tokens in config/.
+  radar-ai:
+    <<: *radar
+    image: opportunity-radar-ai:local
+    build: ai
+    profiles: [ai]
+    restart: "no"
+    mem_limit: 900m
+    tmpfs: ["/tmp:mode=1777,size=256m"]
+    environment:
+      RADAR_ADULT_FROM: ${RADAR_ADULT_FROM:-}
+      AI_MODEL: ${AI_MODEL:-}
+    volumes:
+      - ${RADAR_HOME:?set it in .env}/agy:/home/agy
+      - ${RADAR_HOME:?set it in .env}/data:/data
+      - ${RADAR_HOME:?set it in .env}/config/goals.md:/config/goals.md:ro
+
 networks:
   edge-radar:
     external: true # made by edge/compose.yaml

@@ -1,0 +1,8 @@
+[Unit]
+Description=opportunity-radar: every hour from 07:30 to 23:30
+
+[Timer]
+OnCalendar=*-*-* 07..23:30
+
+[Install]
+WantedBy=timers.target
