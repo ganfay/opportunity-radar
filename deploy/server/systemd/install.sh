@@ -16,4 +16,6 @@ for f in "$here"/*.service "$here"/*.timer; do
 done
 systemctl --user daemon-reload
 systemctl --user enable --now radar-ml.timer radar-backup.timer
+# the AI step only after its login (DEPLOY.md, "Without a laptop"): install.sh ai
+[ "${1:-}" != ai ] || systemctl --user enable --now radar-ai.timer
 systemctl --user list-timers 'radar-*' --no-pager

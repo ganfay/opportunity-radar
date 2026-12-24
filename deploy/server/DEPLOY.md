@@ -7,14 +7,15 @@ laptop                                   server
 ------                                   ------
 Antigravity (LLM), hourly  --ssh key-->  ssh-gate.sh -> radar-tg   Telegram bot, collect, MCP, digest
                                                         radar-web  the board     <- Caddy (HTTPS)
-                                         timers:        radar-ml (03:30), backup.sh (04:15)
+                                         timers:        radar-ml (03:30), backup.sh (04:15),
+                                                        ai/run.py (hourly, optional: section 5)
 ```
 
 **One database and one bot.** Two bots with one token steal messages from each other, and two databases
 drift apart. After the move the laptop only calls the server through `radar-remote`.
 
-The LLM step stays on the laptop. When the laptop is off, the bot, the board and the reminders work, but no
-new cards appear.
+The LLM step can stay on the laptop (then no new cards appear while it is off) or run on the server too: see
+"Without a laptop". Never both at once.
 
 Measured on 2 vCPU / 2 GB: image build 2 minutes (1.2 GB peak), bot and board under 50 MB, retrain 150 MB.
 
@@ -99,7 +100,26 @@ second copy on the laptop: `radar-remote backup ~/some-folder` (outside any git 
 Restore: `./restore.sh ~/backups/radar-YYYY-MM-DD.db.gz`. It checks the backup first and keeps the current
 database as `radar.db.before-restore`.
 
-## 5. The board (needs a domain)
+## 5. Without a laptop
+
+`ai/run.py` runs every hour from 07:30 to 23:30: code collects the posts, the AI turns them into cards, code
+sends the digest. The AI is the Antigravity CLI (`agy`) in its own container. It gets the database and the goals
+file, not the tokens in `config/`, and its rules (`ai/settings.json`) allow only the radar's MCP tools: commands,
+files and URLs are blocked, because the posts it reads are written by strangers. If the AI fails, the digest
+still goes out and says so.
+
+```bash
+mkdir -p ~/radar/agy                                                  # keeps the Google login
+docker compose build radar-ai                                         # after radar-tg
+docker compose run --rm radar-ai login --no-browser                   # open the link, paste the code back
+./systemd/install.sh ai                                               # after the laptop's schedule is off
+systemctl --user start radar-ai.service; journalctl --user -u radar-ai -n 20
+```
+
+Set `RADAR_ADULT_FROM` in `.env` if the laptop's MCP config had it. When the login ends, the digest says
+"authentication": run the login line again. A new version of `agy`: `docker compose build --no-cache radar-ai`.
+
+## 6. The board (needs a domain)
 
 The DNS `A` record of the domain must point to the server first: Caddy asks for the certificate at start.
 
@@ -117,6 +137,7 @@ opens a published port to the internet past `ufw`.
 ```bash
 cd ~/radar/repo && git pull && cd deploy/server
 docker compose build radar-tg && docker compose up -d radar-tg     # and radar-web, if the board is on
+docker compose build radar-ai                                      # if the AI step runs here
 docker restart edge-caddy                                          # only if edge/Caddyfile changed
 docker image prune -f
 ```

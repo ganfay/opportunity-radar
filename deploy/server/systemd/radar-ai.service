@@ -1,0 +1,7 @@
+[Unit]
+Description=opportunity-radar: collect, cards (AI), digest
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u @DIR@/ai/run.py
+TimeoutStartSec=30min
