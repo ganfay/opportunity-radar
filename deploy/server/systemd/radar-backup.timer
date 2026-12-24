@@ -1,0 +1,9 @@
+[Unit]
+Description=nightly backup of the databases
+
+[Timer]
+OnCalendar=*-*-* 04:15
+Persistent=true
+
+[Install]
+WantedBy=timers.target
