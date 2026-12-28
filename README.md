@@ -1,3 +1,5 @@
+![opportunity-radar: finds student opportunities and learns which ones you want](docs/cover.png)
+
 # opportunity-radar
 
 A personal radar for student opportunities (internships, grants, jobs, events, practice) that **learns
